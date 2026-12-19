@@ -84,7 +84,14 @@ describe('DataService imports', () => {
       42,
     );
 
-    expect(result).toEqual({ clientsImported: 1, transactionsImported: 2, errors: 0 });
+    expect(result).toEqual({
+      clientsImported: 1,
+      transactionsImported: 2,
+      errors: 0,
+      newRows: 2,
+      duplicateRows: 0,
+      conflictRows: 0,
+    });
     expect(insert.execute).toHaveBeenCalledTimes(1);
     expect(insert.values.mock.calls[0][0][0].ownerUserId).toBe(42);
     expect(insert.orIgnore).toHaveBeenCalledTimes(1);
@@ -172,7 +179,14 @@ describe('DataService imports', () => {
       42,
     );
 
-    expect(result).toEqual({ clientsImported: 1, transactionsImported: 1, errors: 0 });
+    expect(result).toEqual({
+      clientsImported: 1,
+      transactionsImported: 1,
+      errors: 0,
+      newRows: 1,
+      duplicateRows: 0,
+      conflictRows: 0,
+    });
     expect(dataSource.transaction).toHaveBeenCalledTimes(1);
   });
 
@@ -364,7 +378,14 @@ describe('DataService imports', () => {
       'client_id,transaction_date,amount,full_name\nb,2026-03-02,2,New B\na,2026-03-01,1,Loser\na,2026-03-03,3,Other',
     );
     const result = await service.importFromCSV(file, 42);
-    expect(result).toEqual({ clientsImported: 1, transactionsImported: 3, errors: 0 });
+    expect(result).toEqual({
+      clientsImported: 1,
+      transactionsImported: 3,
+      errors: 0,
+      newRows: 3,
+      duplicateRows: 0,
+      conflictRows: 0,
+    });
     expect(insert.values.mock.calls[0][0].map((value) => value.clientExternalId)).toEqual([
       'a',
       'b',
@@ -382,7 +403,14 @@ describe('DataService imports', () => {
       'client_id,transaction_date,amount,items_count,full_name\nc,2026-03-01,1,1.0,New',
     );
     const result = await service.importFromCSV(file, 42);
-    expect(result).toEqual({ clientsImported: 0, transactionsImported: 1, errors: 0 });
+    expect(result).toEqual({
+      clientsImported: 0,
+      transactionsImported: 1,
+      errors: 0,
+      newRows: 1,
+      duplicateRows: 0,
+      conflictRows: 0,
+    });
     expect(clients.createQueryBuilder).not.toHaveBeenCalled();
     expect(transactions.save.mock.calls[0][0]).toMatchObject([{ clientId: 21, itemsCount: 1 }]);
     expect(savedClients[0].fullName).toBe('Existing');
@@ -397,7 +425,14 @@ describe('DataService imports', () => {
       ].join('\n'),
     );
     const result = await service.importFromCSV(file, 42);
-    expect(result).toEqual({ clientsImported: 501, transactionsImported: 501, errors: 0 });
+    expect(result).toEqual({
+      clientsImported: 501,
+      transactionsImported: 501,
+      errors: 0,
+      newRows: 501,
+      duplicateRows: 0,
+      conflictRows: 0,
+    });
     expect(insert.values.mock.calls.map(([batch]) => batch.length)).toEqual([500, 1]);
     expect(
       insert.values.mock.calls.flatMap(([batch]) => batch.map((value) => value.clientExternalId)),

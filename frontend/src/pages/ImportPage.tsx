@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Box,
   Typography,
@@ -19,107 +19,155 @@ import { dataService } from '../services/data.service';
 import { ImportPreview, ImportResult } from '../types';
 import { getApiErrorMessage } from '../utils/apiErrorMessage';
 
+const rowStatusLabels = {
+  new: 'Новая',
+  duplicate: 'Дубликат',
+  conflict: 'Конфликт',
+} as const;
+
 const MAX_IMPORT_SIZE_BYTES = 10 * 1024 * 1024;
+type ImportFormat = 'csv' | 'excel';
+type VerifiedPreview = { file: File; format: ImportFormat; data: ImportPreview };
+
+function getFileFormat(file: File): ImportFormat | null {
+  if (/\.csv$/i.test(file.name)) return 'csv';
+  if (/\.(xlsx|xls)$/i.test(file.name)) return 'excel';
+  return null;
+}
 
 function getImportErrorMessage(error: unknown, fallback: string) {
-  const data = (error as any).response?.data;
+  const response = (error as { response?: { status?: number; data?: { errors?: string[] } } } | null)?.response;
+  const data = response?.data;
   const message = getApiErrorMessage(error, fallback);
   const rowErrors = Array.isArray(data?.errors) ? data.errors.join('\n') : '';
-  return rowErrors ? `${message}\n${rowErrors}` : message;
+  return { message: rowErrors ? `${message}\n${rowErrors}` : message, conflict: response?.status === 409 };
 }
 
 export default function ImportPage() {
   const [file, setFile] = useState<File | null>(null);
   const [loading, setLoading] = useState(false);
-  const [preview, setPreview] = useState<ImportPreview | null>(null);
+  const [verifiedPreview, setVerifiedPreview] = useState<VerifiedPreview | null>(null);
   const [result, setResult] = useState<ImportResult | null>(null);
   const [error, setError] = useState('');
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const selectedFileRef = useRef<File | null>(null);
+  const previewRef = useRef<VerifiedPreview | null>(null);
+  const busyRef = useRef(false);
+  const completedRef = useRef(false);
+  const generationRef = useRef(0);
+  const mountedRef = useRef(true);
+  const preview = verifiedPreview?.file === file ? verifiedPreview.data : null;
 
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (e.target.files && e.target.files[0]) {
-      const selectedFile = e.target.files[0];
-      if (selectedFile.size > MAX_IMPORT_SIZE_BYTES) {
-        setFile(null);
-        setError('Размер файла не должен превышать 10 МБ.');
-        e.currentTarget.value = '';
-        return;
-      }
-      setFile(selectedFile);
-      setPreview(null);
-      setError('');
-      setResult(null);
-    }
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      generationRef.current += 1;
+    };
+  }, []);
+
+  const setCheckedPreview = (value: VerifiedPreview | null) => {
+    previewRef.current = value;
+    setVerifiedPreview(value);
   };
 
-  const handlePreviewCSV = async () => {
-    if (!file) return;
-    setLoading(true);
-    setError('');
-    try {
-      setPreview(await dataService.previewCSV(file));
-    } catch (err: any) {
-      setError(getImportErrorMessage(err, 'Не удалось проверить CSV'));
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handlePreviewExcel = async () => {
-    if (!file) return;
-    setLoading(true);
-    setError('');
-    try {
-      setPreview(await dataService.previewExcel(file));
-    } catch (err: any) {
-      setError(getImportErrorMessage(err, 'Не удалось проверить Excel'));
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleImportCSV = async () => {
-    if (!file) return;
-
-    setLoading(true);
-    setError('');
-    try {
-      const data = await dataService.importCSV(file);
-      setResult(data);
-    } catch (err: any) {
-      setError(getImportErrorMessage(err, 'Ошибка при импорте CSV'));
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleImportExcel = async () => {
-    if (!file) return;
-
-    setLoading(true);
-    setError('');
-    try {
-      const data = await dataService.importExcel(file);
-      setResult(data);
-    } catch (err: any) {
-      setError(getImportErrorMessage(err, 'Ошибка при импорте Excel'));
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const retryImport = () => {
-    if (!file) return;
-    if (file.name.toLowerCase().endsWith('.csv')) {
-      void (preview ? handleImportCSV() : handlePreviewCSV());
-    } else if (/\.(xlsx|xls)$/i.test(file.name)) {
-      void (preview ? handleImportExcel() : handlePreviewExcel());
-    }
-  };
-
-  const clearPreview = () => {
-    setPreview(null);
+  const replaceSelection = (selectedFile: File | null, message = '') => {
+    generationRef.current += 1;
+    selectedFileRef.current = selectedFile;
+    completedRef.current = false;
+    setFile(selectedFile);
+    setCheckedPreview(null);
     setResult(null);
+    setError(message);
+  };
+
+  const handleFileChange = (event: React.ChangeEvent<HTMLInputElement>) => {
+    if (busyRef.current) return;
+    const selectedFile = event.currentTarget.files?.[0] || null;
+    if (!selectedFile) {
+      replaceSelection(null);
+      return;
+    }
+
+    let message = '';
+    if (selectedFile.size > MAX_IMPORT_SIZE_BYTES) {
+      message = 'Размер файла не должен превышать 10 МБ.';
+    } else if (selectedFile.size === 0) {
+      message = 'Файл не содержит данных.';
+    } else if (!getFileFormat(selectedFile)) {
+      message = 'Выберите файл CSV или Excel.';
+    }
+    if (message) {
+      event.currentTarget.value = '';
+      replaceSelection(null, message);
+      return;
+    }
+    replaceSelection(selectedFile);
+  };
+
+  const runOperation = async (format: ImportFormat, confirm: boolean) => {
+    // Refs lock the operation synchronously, including rapid successive events
+    // before React renders the disabled buttons.
+    const capturedFile = selectedFileRef.current;
+    if (!mountedRef.current || busyRef.current || completedRef.current ||
+      !capturedFile || getFileFormat(capturedFile) !== format) return;
+
+    const checked = previewRef.current;
+    if (confirm && (checked?.file !== capturedFile || checked.format !== format || checked.data.conflictRows > 0)) return;
+
+    busyRef.current = true;
+    const generation = ++generationRef.current;
+    const isCurrent = () => mountedRef.current && generationRef.current === generation &&
+      selectedFileRef.current === capturedFile;
+
+    setLoading(true);
     setError('');
+    setCheckedPreview(null);
+    try {
+      if (confirm) {
+        const data = await (format === 'csv'
+          ? dataService.importCSV(capturedFile)
+          : dataService.importExcel(capturedFile));
+        if (isCurrent()) {
+          completedRef.current = true;
+          setResult(data);
+        }
+      } else {
+        const data = await (format === 'csv'
+          ? dataService.previewCSV(capturedFile)
+          : dataService.previewExcel(capturedFile));
+        if (isCurrent()) setCheckedPreview({ file: capturedFile, format, data });
+      }
+    } catch (err: unknown) {
+      if (isCurrent()) {
+        const label = format === 'csv' ? 'CSV' : 'Excel';
+        const { message, conflict } = getImportErrorMessage(err, confirm ? `Ошибка при импорте ${label}` : `Не удалось проверить ${label}`);
+        // A missing success response does not prove that the server did not
+        // commit the import. Recheck the file instead of blindly submitting it.
+        if (confirm && conflict) {
+          setError(`${message}\nФайл не импортирован. Проверьте его повторно, чтобы увидеть актуальные конфликты.`);
+        } else {
+          setError(confirm ? `${message}\nПеред повторным импортом заново проверьте файл.` : message);
+        }
+      }
+    } finally {
+      if (isCurrent()) {
+        busyRef.current = false;
+        setLoading(false);
+      }
+    }
+  };
+
+  const retryPreview = () => {
+    const currentFile = selectedFileRef.current;
+    const format = currentFile && getFileFormat(currentFile);
+    if (format) void runOperation(format, false);
+  };
+
+  const clearSelection = () => {
+    if (busyRef.current) return;
+    if (inputRef.current) inputRef.current.value = '';
+    replaceSelection(null);
   };
 
   return (
@@ -141,6 +189,8 @@ export default function ImportPage() {
           fullWidth
           label="Файл с данными"
           onChange={handleFileChange}
+          inputRef={inputRef}
+          disabled={loading}
           InputLabelProps={{ shrink: true }}
           inputProps={{ accept: '.csv,.xlsx,.xls', 'aria-label': 'Выберите файл CSV или Excel' }}
           sx={{ mb: 2 }}
@@ -156,8 +206,8 @@ export default function ImportPage() {
           <Button
             variant="contained"
             startIcon={<UploadIcon />}
-            onClick={preview ? handleImportCSV : handlePreviewCSV}
-            disabled={!file || !file.name.toLowerCase().endsWith('.csv') || loading || Boolean(result)}
+            onClick={() => void runOperation('csv', Boolean(preview))}
+            disabled={!file || getFileFormat(file) !== 'csv' || loading || Boolean(result) || Boolean(preview?.conflictRows)}
             aria-busy={loading}
           >
             {result ? 'Импорт завершён' : preview ? 'Подтвердить импорт CSV' : 'Проверить CSV'}
@@ -165,14 +215,17 @@ export default function ImportPage() {
           <Button
             variant="outlined"
             startIcon={<UploadIcon />}
-            onClick={preview ? handleImportExcel : handlePreviewExcel}
-            disabled={!file || !/\.(xlsx|xls)$/i.test(file.name) || loading || Boolean(result)}
+            onClick={() => void runOperation('excel', Boolean(preview))}
+            disabled={!file || getFileFormat(file) !== 'excel' || loading || Boolean(result) || Boolean(preview?.conflictRows)}
             aria-busy={loading}
           >
             {result ? 'Импорт завершён' : preview ? 'Подтвердить импорт Excel' : 'Проверить Excel'}
           </Button>
-          {preview && (
-            <Button variant="text" disabled={loading} onClick={clearPreview}>
+          {preview && preview.conflictRows > 0 && (
+            <Button onClick={retryPreview} disabled={loading}>Проверить повторно</Button>
+          )}
+          {file && (
+            <Button variant="text" disabled={loading} onClick={clearSelection}>
               Выбрать другой файл
             </Button>
           )}
@@ -185,23 +238,28 @@ export default function ImportPage() {
         )}
 
         {error && (
-          <Alert severity="error" sx={{ mt: 2 }} action={file ? <Button color="inherit" size="small" disabled={loading} onClick={retryImport}>Повторить</Button> : undefined}>
+          <Alert severity="error" sx={{ mt: 2 }} action={file ? <Button color="inherit" size="small" disabled={loading} onClick={retryPreview}>Повторить проверку</Button> : undefined}>
             <span style={{ whiteSpace: 'pre-line' }}>{error}</span>
           </Alert>
         )}
 
         {preview && (
           <Box sx={{ mt: 3 }}>
-            <Alert severity="info" sx={{ mb: 2 }}>
-              Файл прошёл проверку и пока не сохранён в базе. Найдено клиентов: {preview.clientsInFile};
+            <Alert severity={preview.conflictRows > 0 ? 'error' : 'info'} sx={{ mb: 2 }}>
+              Файл проверен. Найдено клиентов: {preview.clientsInFile};
               {' '}транзакций: {preview.transactionsInFile}; период: {preview.dateFrom} — {preview.dateTo}.
-              {' '}Перед импортом проверьте пример строк ниже.
+              {' '}Новых строк: {preview.newRows}; дубликатов: {preview.duplicateRows}; конфликтов: {preview.conflictRows}.
+              {' '}{preview.conflictRows > 0
+                ? 'Для одного ID указаны разные данные транзакции. Исправьте файл и проверьте его снова.'
+                : 'Дубликаты с тем же ID транзакции будут пропущены.'}
             </Alert>
             <TableContainer component={Paper} variant="outlined">
               <Table size="small" aria-label="Пример данных перед импортом">
                 <TableHead>
                   <TableRow>
                     <TableCell>ID клиента</TableCell>
+                    <TableCell>ID транзакции</TableCell>
+                    <TableCell>Статус</TableCell>
                     <TableCell>Имя</TableCell>
                     <TableCell>Дата</TableCell>
                     <TableCell align="right">Сумма, BYN</TableCell>
@@ -212,6 +270,8 @@ export default function ImportPage() {
                   {preview.sampleRows.map((row, index) => (
                     <TableRow key={`${row.clientExternalId}-${row.transactionDate}-${index}`}>
                       <TableCell>{row.clientExternalId}</TableCell>
+                      <TableCell>{row.transactionId ?? '—'}</TableCell>
+                      <TableCell>{rowStatusLabels[row.status]}</TableCell>
                       <TableCell>{row.fullName || '—'}</TableCell>
                       <TableCell>{row.transactionDate}</TableCell>
                       <TableCell align="right">{row.amount.toFixed(2)}</TableCell>
@@ -231,7 +291,7 @@ export default function ImportPage() {
 
         {result && (
           <Alert severity={result.errors > 0 ? 'warning' : 'success'} sx={{ mt: 2 }}>
-            Импорт завершён: клиентов — {result.clientsImported}, транзакций — {result.transactionsImported}, ошибок — {result.errors}.
+            Импорт завершён: клиентов — {result.clientsImported}, транзакций — {result.transactionsImported}, пропущено дубликатов — {result.duplicateRows}, ошибок — {result.errors}.
           </Alert>
         )}
       </Paper>
@@ -257,6 +317,10 @@ export default function ImportPage() {
                 <TableRow>
                   <TableCell>Импортировано транзакций</TableCell>
                   <TableCell align="right">{result.transactionsImported}</TableCell>
+                </TableRow>
+                <TableRow>
+                  <TableCell>Пропущено дубликатов</TableCell>
+                  <TableCell align="right">{result.duplicateRows}</TableCell>
                 </TableRow>
                 <TableRow>
                   <TableCell>Ошибок</TableCell>
@@ -307,6 +371,11 @@ export default function ImportPage() {
               <TableRow>
                 <TableCell>phone</TableCell>
                 <TableCell>Телефон клиента</TableCell>
+                <TableCell>Нет</TableCell>
+              </TableRow>
+              <TableRow>
+                <TableCell>transaction_id</TableCell>
+                <TableCell>Идентификатор транзакции для повторного импорта. Строки без него импортируются при каждой загрузке файла.</TableCell>
                 <TableCell>Нет</TableCell>
               </TableRow>
               <TableRow>

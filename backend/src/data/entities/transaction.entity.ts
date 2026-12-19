@@ -1,4 +1,11 @@
-import { Entity, Column, PrimaryGeneratedColumn, CreateDateColumn, ManyToOne, JoinColumn } from 'typeorm';
+import {
+  Entity,
+  Column,
+  PrimaryGeneratedColumn,
+  CreateDateColumn,
+  ManyToOne,
+  JoinColumn,
+} from 'typeorm';
 import { Client } from './client.entity';
 
 @Entity('transactions')
@@ -8,6 +15,18 @@ export class Transaction {
 
   @Column({ name: 'client_id' })
   clientId: number;
+
+  @Column({ name: 'import_owner_user_id', type: 'integer', nullable: true, select: false })
+  importOwnerUserId: number | null;
+
+  @Column({
+    name: 'external_transaction_id',
+    type: 'varchar',
+    length: 255,
+    nullable: true,
+    select: false,
+  })
+  externalTransactionId: string | null;
 
   @Column({ name: 'transaction_date', type: 'date' })
   transactionDate: Date;
@@ -24,7 +43,7 @@ export class Transaction {
   @CreateDateColumn({ name: 'created_at' })
   createdAt: Date;
 
-  @ManyToOne(() => Client, client => client.transactions)
+  @ManyToOne(() => Client, (client) => client.transactions)
   @JoinColumn({ name: 'client_id' })
   client: Client;
 }

@@ -1,5 +1,5 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
-import { DataSource, In } from 'typeorm';
+import { BadRequestException, ConflictException, Injectable } from '@nestjs/common';
+import { DataSource, EntityManager, In } from 'typeorm';
 import { Client } from './entities/client.entity';
 import { Transaction } from './entities/transaction.entity';
 import * as csv from 'csv-parser';
@@ -23,12 +23,15 @@ interface ImportClientData {
 }
 
 interface ImportTransactionData {
+  transactionId: string | null;
   clientExternalId: string;
   transactionDate: string;
   amount: number;
   itemsCount: number;
   paymentMethod: string | null;
 }
+
+type ImportRowStatus = 'new' | 'duplicate' | 'conflict';
 
 @Injectable()
 export class DataService {
@@ -206,6 +209,16 @@ export class DataService {
       const rowErrors: string[] = [];
       const clientIdValue = this.firstValue(row, ['client_id', 'clientId', 'id']);
       const clientExternalId = this.validatedString(clientIdValue, 'client_id', 255, rowErrors);
+      const transactionIdValue = this.firstValue(row, ['transaction_id', 'transactionId']);
+      if (typeof transactionIdValue === 'number' && !Number.isSafeInteger(transactionIdValue)) {
+        rowErrors.push('transaction_id: укажите идентификатор текстом');
+      }
+      const transactionId = this.validatedString(
+        transactionIdValue,
+        'transaction_id',
+        255,
+        rowErrors,
+      );
       const dateValue = this.firstValue(row, ['transaction_date', 'transactionDate', 'date']);
       const amountValue = this.firstValue(row, ['amount', 'sum']);
       const transactionDate = this.parseDate(dateValue, date1904);
@@ -274,6 +287,7 @@ export class DataService {
       }
 
       transactions.push({
+        transactionId,
         clientExternalId,
         transactionDate,
         amount,
@@ -292,13 +306,31 @@ export class DataService {
     }
 
     if (!persist) {
+      const { rows, counts } = await this.classifyImport(
+        transactions,
+        userId,
+        this.dataSource.manager,
+      );
       const dates = transactions.map((row) => row.transactionDate).sort();
+      const sample = rows.slice(0, 10);
+      for (const status of ['conflict', 'duplicate', 'new'] as const) {
+        const representative = rows.find((row) => row.status === status);
+        if (representative && !sample.some((row) => row.status === status)) {
+          const index = sample.findIndex(
+            (row) => sample.filter((item) => item.status === row.status).length > 1,
+          );
+          sample.splice(index, 1, representative);
+        }
+      }
       return {
+        ...counts,
         clientsInFile: clientsByExternalId.size,
         transactionsInFile: transactions.length,
         dateFrom: dates[0],
         dateTo: dates[dates.length - 1],
-        sampleRows: transactions.slice(0, 10).map((row) => ({
+        sampleRows: sample.map((row) => ({
+          transactionId: row.transactionId,
+          status: row.status,
           clientExternalId: row.clientExternalId,
           fullName: clientsByExternalId.get(row.clientExternalId)?.fullName || '',
           transactionDate: row.transactionDate,
@@ -309,9 +341,26 @@ export class DataService {
     }
 
     return this.dataSource.transaction(async (manager) => {
+      if (transactions.some((row) => row.transactionId !== null)) {
+        // Classify again after acquiring the owner's writer lock. The SELECT
+        // then sees a preceding concurrent import even if the preview did not.
+        await manager.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');
+        await manager.query('SELECT pg_advisory_xact_lock($1::integer, $2::integer)', [
+          0x52464e,
+          userId,
+        ]);
+      }
+      const { rows, counts } = await this.classifyImport(transactions, userId, manager);
+      if (counts.conflictRows) {
+        throw new ConflictException({
+          message: 'Импорт отменён: найдены конфликты transaction_id. Повторите предпросмотр.',
+          ...counts,
+        });
+      }
+      const newRows = rows.filter((row) => row.status === 'new');
       const clientsRepository = manager.getRepository(Client);
       const transactionsRepository = manager.getRepository(Transaction);
-      const externalIds = [...clientsByExternalId.keys()].sort();
+      const externalIds = [...new Set(newRows.map((row) => row.clientExternalId))].sort();
       const existingClients: Client[] = [];
       for (let offset = 0; offset < externalIds.length; offset += IMPORT_CHUNK_SIZE) {
         existingClients.push(
@@ -360,9 +409,12 @@ export class DataService {
         throw new Error('Не удалось сопоставить клиентов с транзакциями');
       }
 
-      const transactionEntities = transactions.map((transaction) =>
+      const transactionEntities = newRows.map((transaction) =>
         transactionsRepository.create({
           clientId: clientIdMap.get(transaction.clientExternalId)!,
+          ...(transaction.transactionId === null
+            ? {}
+            : { importOwnerUserId: userId, externalTransactionId: transaction.transactionId }),
           // TypeORM's PostgreSQL DATE transformer accepts a calendar string;
           // using it avoids conversion through the server's local time zone.
           transactionDate: transaction.transactionDate as unknown as Date,
@@ -371,7 +423,9 @@ export class DataService {
           paymentMethod: transaction.paymentMethod,
         }),
       );
-      await transactionsRepository.save(transactionEntities, { chunk: IMPORT_CHUNK_SIZE });
+      if (transactionEntities.length) {
+        await transactionsRepository.save(transactionEntities, { chunk: IMPORT_CHUNK_SIZE });
+      }
       await this.audit?.append(
         {
           type: 'IMPORT_COMMIT',
@@ -383,11 +437,68 @@ export class DataService {
       );
 
       return {
+        ...counts,
         clientsImported,
         transactionsImported: transactionEntities.length,
         errors: 0,
       };
     });
+  }
+
+  private async classifyImport(
+    transactions: ImportTransactionData[],
+    userId: number,
+    manager: EntityManager,
+  ) {
+    const signature = (row: ImportTransactionData) =>
+      JSON.stringify([
+        row.clientExternalId,
+        row.transactionDate,
+        Number(row.amount),
+        row.itemsCount,
+        row.paymentMethod,
+      ]);
+    const incoming = new Map<string, string>();
+    const inconsistent = new Set<string>();
+    for (const row of transactions) {
+      if (row.transactionId === null) continue;
+      const key = signature(row);
+      const initial = incoming.get(row.transactionId);
+      if (initial === undefined) incoming.set(row.transactionId, key);
+      else if (initial !== key) inconsistent.add(row.transactionId);
+    }
+
+    const stored = new Map<string, string>();
+    if (incoming.size) {
+      const existing: ImportTransactionData[] = await manager.query(
+        `SELECT txn.external_transaction_id AS "transactionId",
+                client.client_external_id AS "clientExternalId",
+                to_char(txn.transaction_date, 'YYYY-MM-DD') AS "transactionDate",
+                txn.amount, txn.items_count AS "itemsCount", txn.payment_method AS "paymentMethod"
+           FROM transactions txn
+           JOIN clients client ON client.id = txn.client_id
+          WHERE txn.import_owner_user_id = $1 AND txn.external_transaction_id = ANY($2::varchar[])`,
+        [userId, [...incoming.keys()]],
+      );
+      for (const row of existing) stored.set(row.transactionId!, signature(row));
+    }
+
+    const seen = new Set<string>();
+    const counts = { newRows: 0, duplicateRows: 0, conflictRows: 0 };
+    const rows = transactions.map((row) => {
+      const id = row.transactionId;
+      let status: ImportRowStatus = 'new';
+      if (id !== null) {
+        const existing = stored.get(id);
+        if (existing !== undefined) status = existing === signature(row) ? 'duplicate' : 'conflict';
+        else if (inconsistent.has(id)) status = 'conflict';
+        else if (seen.has(id)) status = 'duplicate';
+        seen.add(id);
+      }
+      counts[`${status}Rows`]++;
+      return { ...row, status };
+    });
+    return { rows, counts };
   }
 
   private firstValue(row: Record<string, unknown>, names: string[]) {

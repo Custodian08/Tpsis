@@ -52,15 +52,22 @@ export interface PaginatedResponse<T> {
 export interface ImportResult {
   clientsImported: number;
   transactionsImported: number;
+  duplicateRows: number;
+  conflictRows: number;
   errors: number;
 }
 
 export interface ImportPreview {
   clientsInFile: number;
   transactionsInFile: number;
+  newRows: number;
+  duplicateRows: number;
+  conflictRows: number;
   dateFrom: string;
   dateTo: string;
   sampleRows: Array<{
+    transactionId: string | null;
+    status: 'new' | 'duplicate' | 'conflict';
     clientExternalId: string;
     fullName: string;
     transactionDate: string;

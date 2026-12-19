@@ -39,8 +39,8 @@
 
 | Метод и путь | Запрос и результат |
 |---|---|
-| `POST /data/import/csv/preview` | `multipart/form-data`, поле `file`, расширение `.csv`. Читает UTF-8, UTF-16 BOM и Windows-1251; определяет разделитель запятая/точка с запятой/табуляция. Возвращает `clientsInFile`, `transactionsInFile`, `dateFrom`, `dateTo`, до 10 `sampleRows`. Не сохраняет данные. |
-| `POST /data/import/csv` | То же поле и формат. После успешной проверки сохраняет строки в транзакции БД; ответ `{ "clientsImported": число, "transactionsImported": число, "errors": 0 }`. Повторный внешний ID клиента внутри аккаунта связывает покупки с существующим клиентом. |
+| `POST /data/import/csv/preview` | `multipart/form-data`, поле `file`, расширение `.csv`. Читает UTF-8, UTF-16 BOM и Windows-1251. Возвращает `clientsInFile`, `transactionsInFile`, `dateFrom`, `dateTo`, счётчики `newRows`, `duplicateRows`, `conflictRows` и до 10 `sampleRows` с `transactionId` и `status` (`new`, `duplicate` или `conflict`). Клиенты и покупки при предпросмотре не сохраняются. |
+| `POST /data/import/csv` | Повторно проверяет файл и сохраняет новые покупки в одной транзакции. Ответ `201` содержит `clientsImported`, `transactionsImported`, `duplicateRows`, `conflictRows` и `errors`. При конфликте возвращает `409` без сохранения покупок из файла. |
 | `POST /data/import/excel/preview` | `multipart/form-data`, поле `file`, расширение `.xlsx` или `.xls`; читается первый лист книги. Формат результата и отсутствие записи соответствуют CSV preview. |
 | `POST /data/import/excel` | То же поле и формат; сохраняет проверенные записи и возвращает счётчики импорта. |
 | `GET /data/clients` | Параметры `page` (по умолчанию 1), `pageSize` (25, диапазон 1–100), `search` (до 100 символов; имя, внешний ID, email). Возвращает `{ items, page, pageSize, total, totalPages }`. |
@@ -49,6 +49,8 @@
 | `GET /health` | Публичная проверка API и БД: `200` и `{ status: "ok", components: { api: "ok", database: "ok" }, checkedAt }`; при недоступной БД — `503` и `database: "unavailable"`. |
 
 Обязательные столбцы CSV/Excel: `client_id` (также `clientId`/`id`), `transaction_date` (также `transactionDate`/`date`), `amount` (также `sum`). Дополнительные: `full_name`/`fullName`/`name`, `email`, `phone`, `client_type`/`clientType`, `items_count`/`itemsCount`, `payment_method`/`paymentMethod`. Если количество товаров опущено, используется `1`. При ошибках строк импорт отменяется целиком; ответ содержит до 100 сообщений с номерами строк.
+
+Необязательный `transaction_id` идентифицирует покупку в пределах аккаунта. Пробелы по краям удаляются, регистр сохраняется. В Excel задавайте идентификаторы с ведущими нулями или большими числовыми значениями текстом. Повтор с тем же клиентом, датой, суммой, количеством товаров и способом оплаты считается дубликатом. Изменение любого из этих полей при том же ID считается конфликтом. Для покупок без идентификатора сохраняется прежнее поведение: каждая строка добавляется как новая покупка.
 
 ## RFM-анализ и история
 

@@ -71,6 +71,7 @@ async function prepareDatabase() {
       'migrations/005_expand_monetary_precision.sql',
       'migrations/006_analysis_snapshots.sql',
       'migrations/007_audit_events.sql',
+      'migrations/008_transaction_import_identity.sql',
     ]) {
       await db.query(await readFile(path.join(databaseDir, file), 'utf8'));
       console.log(`PASS isolated DB: ${file}`);
@@ -135,7 +136,7 @@ async function main() {
 
   const form = new FormData();
   form.append('file', new Blob([
-    'client_id,transaction_date,amount,full_name\nqa-c1,2026-03-01,12.50,Synthetic Client\nqa-c1,2026-03-02,7.25,Synthetic Client',
+    'client_id,transaction_id,transaction_date,amount,full_name\nqa-c1,qa-t1,2026-03-01,12.50,Synthetic Client\nqa-c1,qa-t2,2026-03-02,7.25,Synthetic Client',
   ], { type: 'text/csv' }), 'qa.csv');
   const previewResponse = await request(baseUrl, '/api/data/import/csv/preview', {
     method: 'POST', cookie: cookie1, body: form,
@@ -144,6 +145,8 @@ async function main() {
   const preview = await readJson(previewResponse);
   check(preview.clientsInFile === 1 && preview.transactionsInFile === 2 && preview.sampleRows.length === 2,
     'CSV preview returns counts and sample rows');
+  check(preview.newRows === 2 && preview.duplicateRows === 0 && preview.conflictRows === 0,
+    'first preview classifies both identified transactions as new');
   const statsBeforeConfirm = await request(baseUrl, '/api/data/stats', { cookie: cookie1 });
   await expectStatus(statsBeforeConfirm, 200, 'statistics are available before confirming import');
   check(Number((await readJson(statsBeforeConfirm)).totalTransactions) === 0,
@@ -151,6 +154,30 @@ async function main() {
   const imported = await request(baseUrl, '/api/data/import/csv', { method: 'POST', cookie: cookie1, body: form });
   await expectStatus(imported, 201, 'CSV import accepts a valid file');
   check((await readJson(imported)).transactionsImported === 2, 'CSV import stores repeated-client transactions');
+
+  const repeatedPreviewResponse = await request(baseUrl, '/api/data/import/csv/preview', {
+    method: 'POST', cookie: cookie1, body: form,
+  });
+  const repeatedPreview = await repeatedPreviewResponse.json();
+  check(repeatedPreviewResponse.status === 201 && repeatedPreview.newRows === 0 &&
+    repeatedPreview.duplicateRows === 2 && repeatedPreview.conflictRows === 0 &&
+    repeatedPreview.sampleRows.every((row) => row.status === 'duplicate'),
+  'repeated preview classifies the exact same file as duplicates');
+  const repeatedImport = await request(baseUrl, '/api/data/import/csv', { method: 'POST', cookie: cookie1, body: form });
+  const repeated = await repeatedImport.json();
+  check(repeatedImport.status === 201 && repeated.transactionsImported === 0 && repeated.duplicateRows === 2,
+    'repeated import skips exactly two transactions');
+
+  const mixedForm = new FormData();
+  mixedForm.append('file', new Blob([
+    'client_id,transaction_id,transaction_date,amount\nqa-c1,qa-t1,2026-03-01,12.50\nqa-c1,qa-t2,2026-03-02,9.25\nqa-c1,qa-t3,2026-03-02,10.00',
+  ], { type: 'text/csv' }), 'qa-mixed.csv');
+  const mixedImportPreview = await request(baseUrl, '/api/data/import/csv/preview', { method: 'POST', cookie: cookie1, body: mixedForm });
+  const mixed = await mixedImportPreview.json();
+  check(mixedImportPreview.status === 201 && mixed.newRows === 1 && mixed.duplicateRows === 1 && mixed.conflictRows === 1 &&
+    new Set(mixed.sampleRows.map((row) => row.status)).size === 3, 'mixed preview reports each row classification');
+  await expectStatus(await request(baseUrl, '/api/data/import/csv', { method: 'POST', cookie: cookie1, body: mixedForm }),
+    409, 'an identified conflict rejects the whole import including its new row');
 
   const stats = await request(baseUrl, '/api/data/stats', { cookie: cookie1 });
   await expectStatus(stats, 200, 'authenticated statistics request succeeds');
@@ -174,6 +201,8 @@ async function main() {
   await expectStatus(analysisResponse, 201, 'RFM analysis runs using imported transactions');
   const analysis = await readJson(analysisResponse);
   check(analysis.clientsAnalyzed === 1 && Boolean(analysis.analysisConfigId), 'RFM analysis returns a persisted result');
+  check(Number(analysis.rfmScores[0].frequencyCount) === 2 && Number(analysis.rfmScores[0].monetaryValue) === 19.75,
+    'duplicate and conflicting imports leave Frequency and Monetary unchanged');
 
   const history = await request(baseUrl, '/api/rfm/analyses?page=1&pageSize=10', { cookie: cookie1 });
   await expectStatus(history, 200, 'analysis history endpoint returns a page');
@@ -188,12 +217,12 @@ async function main() {
   const cookie2 = authCookie(secondRegistration);
   const secondImportForm = new FormData();
   secondImportForm.append('file', new Blob([
-    'client_id,transaction_date,amount,full_name\nqa-c1,2026-03-03,99.00,Second Account Client',
+    'client_id,transaction_id,transaction_date,amount,full_name\nqa-c1,qa-t1,2026-03-03,99.00,Second Account Client',
   ], { type: 'text/csv' }), 'qa-second.csv');
   const secondImport = await request(baseUrl, '/api/data/import/csv', {
     method: 'POST', cookie: cookie2, body: secondImportForm,
   });
-  await expectStatus(secondImport, 201, 'second account can import the same external client ID');
+  await expectStatus(secondImport, 201, 'second account can import the same external client and transaction IDs');
   const secondStats = await request(baseUrl, '/api/data/stats', { cookie: cookie2 });
   await expectStatus(secondStats, 200, 'second account statistics request succeeds');
   const secondStatsData = await readJson(secondStats);
@@ -473,6 +502,20 @@ async function main() {
     const disabledAudit = await request(baseUrl, '/api/users/admin/audit-events', { cookie: adminCookie });
     check([401, 403].includes(disabledAudit.status), 'disabled administrator loses access despite an existing JWT');
     await db.query('UPDATE users SET is_active=true WHERE email=$1', [email2]);
+    const concurrentForm = new FormData();
+    concurrentForm.append('file', new Blob([
+      'client_id,transaction_id,transaction_date,amount\nqa-c1,qa-concurrent,2026-03-20,13.50',
+    ], { type: 'text/csv' }), 'qa-concurrent.csv');
+    const importConcurrently = () => request(baseUrl, '/api/data/import/csv', {
+      method: 'POST', cookie: cookie2, body: concurrentForm,
+    });
+    const concurrent = await Promise.all([importConcurrently(), importConcurrently()]);
+    check(concurrent.every((response) => response.status === 201),
+      'simultaneous uploads of an identified transaction both complete');
+    const outcomes = await Promise.all(concurrent.map((response) => response.json()));
+    check(outcomes.reduce((total, result) => total + result.transactionsImported, 0) === 1 &&
+      outcomes.reduce((total, result) => total + result.duplicateRows, 0) === 1,
+    'simultaneous uploads store one transaction and skip one duplicate');
   } finally {
     await db.end();
   }
