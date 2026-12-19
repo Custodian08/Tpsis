@@ -37,7 +37,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { AnalysisClientDetail, AnalysisClientFilters, FilteredAnalysisResults } from '../types';
+import { AnalysisClientDetail, AnalysisClientFilters, AnalysisInterpretation, FilteredAnalysisResults } from '../types';
 import { rfmService } from '../services/rfm.service';
 import { getApiErrorMessage } from '../utils/apiErrorMessage';
 
@@ -60,6 +60,7 @@ export default function AnalysisResultPage() {
   const [searchParams] = useSearchParams();
   const configId = Number(configIdParam);
   const [data, setData] = useState<FilteredAnalysisResults | null>(null);
+  const [interpretation, setInterpretation] = useState<AnalysisInterpretation | null>(null);
   const [filters, setFilters] = useState<AnalysisClientFilters>(() => filtersFromSearch(searchParams));
   const [appliedFilters, setAppliedFilters] = useState<AnalysisClientFilters>(() => filtersFromSearch(searchParams));
   const [page, setPage] = useState(0);
@@ -71,6 +72,14 @@ export default function AnalysisResultPage() {
   const [clientError, setClientError] = useState('');
   const [clientRetry, setClientRetry] = useState(0);
 
+  useEffect(() => {
+    let active = true;
+    if (!Number.isInteger(configId) || configId <= 0) return () => { active = false; };
+    rfmService.getResults(configId)
+      .then(result => { if (active) setInterpretation(result.interpretation); })
+      .catch(() => { if (active) setInterpretation(null); });
+    return () => { active = false; };
+  }, [configId]);
   useEffect(() => {
     let active = true;
     if (!Number.isInteger(configId) || configId <= 0) {
@@ -182,6 +191,32 @@ export default function AnalysisResultPage() {
             квантилей: {data.analysisConfig.quartilesCount} · метод: {data.analysisConfig.scoringMethodVersion}
           </Typography>
 
+          <Alert severity={data.analysisConfig.snapshotStatus === 'complete' ? 'info' : 'warning'} sx={{ mb: 2 }}>
+            {data.analysisConfig.snapshotStatus === 'complete'
+              ? 'Профили клиентов и покупки зафиксированы на момент расчёта.'
+              : 'Доступны сохранённые оценки. Исходные профили и покупки для этого запуска не сохранены.'}
+          </Alert>
+
+          {interpretation && (
+            <Paper variant="outlined" sx={{ p: 2, mb: 3 }}>
+              <Typography variant="h6" gutterBottom>Интеллектуальная интерпретация</Typography>
+              <Alert severity={interpretation.status === 'available' ? 'info' : 'warning'} sx={{ mb: 2 }}>
+                {interpretation.summary}
+              </Alert>
+              {interpretation.insights.length > 0 && <>
+                <Typography variant="subtitle2">Наблюдения</Typography>
+                <Box component="ul" sx={{ mt: 1, mb: 2, pl: 3 }}>
+                  {interpretation.insights.map((insight, index) => <Typography component="li" variant="body2" key={index} sx={{ mb: 0.5 }}>{insight}</Typography>)}
+                </Box>
+              </>}
+              {interpretation.recommendations.length > 0 && <>
+                <Typography variant="subtitle2">Что проверить аналитику</Typography>
+                <Box component="ul" sx={{ mt: 1, mb: 0, pl: 3 }}>
+                  {interpretation.recommendations.map((item, index) => <Typography component="li" variant="body2" key={index} sx={{ mb: 0.5 }}>{item}</Typography>)}
+                </Box>
+              </>}
+            </Paper>
+          )}
           <Grid container spacing={2} sx={{ mb: 2 }}>
             <Grid item xs={12} md={4}>
               <Card><CardContent>
@@ -315,7 +350,18 @@ export default function AnalysisResultPage() {
                           sx={{ cursor: 'pointer' }}
                         >
                           <TableCell>
-                            {score.fullName || score.clientExternalId}
+                            <Button
+                              variant="text"
+                              size="small"
+                              aria-haspopup="dialog"
+                              onClick={event => {
+                                event.stopPropagation();
+                                setSelectedClientId(score.clientId);
+                              }}
+                              sx={{ minWidth: 0, textAlign: 'left', textTransform: 'none' }}
+                            >
+                              {score.fullName || score.clientExternalId || `Клиент №${score.clientId}`}
+                            </Button>
                             {score.fullName && <Typography component="span" variant="caption" color="text.secondary" sx={{ ml: 1 }}>{score.clientExternalId}</Typography>}
                           </TableCell>
                           <TableCell>{score.rfmSegment}</TableCell>
@@ -361,11 +407,15 @@ export default function AnalysisResultPage() {
             <Alert severity="error" action={<Button color="inherit" size="small" onClick={() => setClientRetry(value => value + 1)}>Повторить</Button>}>{clientError}</Alert>
           ) : clientDetail ? (
             <>
-              <Typography variant="h6">{clientDetail.client.fullName || clientDetail.client.clientExternalId}</Typography>
-              <Typography variant="body2" color="text.secondary" gutterBottom>
-                ID: {clientDetail.client.clientExternalId} · {clientDetail.client.email || 'email не указан'} ·{' '}
-                {clientDetail.client.phone || 'телефон не указан'}
-              </Typography>
+              {clientDetail.client && clientDetail.clientSource !== 'unavailable' && (
+                <>
+                  <Typography variant="h6">{clientDetail.client.fullName || clientDetail.client.clientExternalId}</Typography>
+                  <Typography variant="body2" color="text.secondary" gutterBottom>
+                    ID: {clientDetail.client.clientExternalId} · {clientDetail.client.email || 'email не указан'} ·{' '}
+                    {clientDetail.client.phone || 'телефон не указан'}
+                  </Typography>
+                </>
+              )}
               <Grid container spacing={1} sx={{ my: 1 }}>
                 <Grid item xs={6} md={3}><Typography variant="body2">Сегмент: {clientDetail.rfm.segmentName}</Typography></Grid>
                 <Grid item xs={6} md={3}><Typography variant="body2">R/F/M: {clientDetail.rfm.rScore}/{clientDetail.rfm.fScore}/{clientDetail.rfm.mScore}</Typography></Grid>
@@ -373,8 +423,8 @@ export default function AnalysisResultPage() {
                 <Grid item xs={6} md={3}><Typography variant="body2">Monetary: {currency.format(clientDetail.rfm.monetaryValue)}</Typography></Grid>
               </Grid>
               <Typography variant="subtitle1" sx={{ mt: 2 }}>Покупки в периоде анализа</Typography>
-              {!clientDetail.analysisConfig.periodStart || !clientDetail.analysisConfig.periodEnd ? (
-                <Alert severity="info" sx={{ mt: 1 }}>У старого запуска не сохранены границы периода.</Alert>
+              {clientDetail.transactionSource === 'unavailable' ? (
+                <Alert severity="info" sx={{ mt: 1 }}>Исходный набор транзакций не сохранён.</Alert>
               ) : clientDetail.transactions.length ? (
                 <>
                   {clientDetail.transactionsTruncated && (

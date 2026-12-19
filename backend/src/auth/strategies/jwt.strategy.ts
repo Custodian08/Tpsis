@@ -1,18 +1,24 @@
 import { ExtractJwt, Strategy } from 'passport-jwt';
 import { PassportStrategy } from '@nestjs/passport';
-import { Injectable } from '@nestjs/common';
+import { Injectable, UnauthorizedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { UsersService } from '../../users/users.service';
 
 @Injectable()
 export class JwtStrategy extends PassportStrategy(Strategy) {
-  constructor(private configService: ConfigService) {
+  constructor(
+    private configService: ConfigService,
+    private readonly usersService: UsersService,
+  ) {
     super({
       jwtFromRequest: ExtractJwt.fromExtractors([
-        request => {
+        (request) => {
           const cookieHeader = request?.headers?.cookie;
           if (typeof cookieHeader !== 'string') return null;
-          const tokenCookie = cookieHeader.split(';').map(value => value.trim())
-            .find(value => value.startsWith('rfm_access_token='));
+          const tokenCookie = cookieHeader
+            .split(';')
+            .map((value) => value.trim())
+            .find((value) => value.startsWith('rfm_access_token='));
           if (!tokenCookie) return null;
           const token = tokenCookie.slice('rfm_access_token='.length);
           try {
@@ -28,6 +34,8 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
   }
 
   async validate(payload: any) {
-    return { userId: payload.sub, email: payload.email, role: payload.role };
+    const user = await this.usersService.getAuthProfile(payload.sub);
+    if (!user) throw new UnauthorizedException('Учётная запись отключена или не существует');
+    return user;
   }
 }

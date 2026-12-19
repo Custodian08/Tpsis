@@ -15,6 +15,16 @@ export interface AnalysisInterpretation {
   recommendations: string[];
 }
 
+export function unavailableInterpretation(): AnalysisInterpretation {
+  return {
+    status: 'unavailable',
+    summary:
+      'Интеллектуальная интерпретация сейчас недоступна. Числовые результаты RFM-анализа сохранены.',
+    insights: [],
+    recommendations: [],
+  };
+}
+
 @Injectable()
 export class IntelligenceService {
   constructor(private readonly configService: ConfigService) {}
@@ -24,12 +34,8 @@ export class IntelligenceService {
     quartilesCount: number,
     segments: SegmentForInterpretation[],
   ): Promise<AnalysisInterpretation> {
-    const serviceUrl = this.configService.get<string>(
-      'AI_SERVICE_URL',
-      'http://127.0.0.1:8001',
-    );
-
     try {
+      const serviceUrl = this.configService.get<string>('AI_SERVICE_URL', 'http://127.0.0.1:8001');
       const response = await fetch(`${serviceUrl.replace(/\/$/, '')}/interpret`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -44,8 +50,8 @@ export class IntelligenceService {
         typeof result.summary !== 'string' ||
         !Array.isArray(result.insights) ||
         !Array.isArray(result.recommendations) ||
-        !result.insights.every(item => typeof item === 'string') ||
-        !result.recommendations.every(item => typeof item === 'string')
+        !result.insights.every((item) => typeof item === 'string') ||
+        !result.recommendations.every((item) => typeof item === 'string')
       ) {
         throw new Error('AI service returned an invalid response');
       }
@@ -53,16 +59,11 @@ export class IntelligenceService {
       return {
         status: 'available',
         summary: result.summary.slice(0, 2000),
-        insights: result.insights.slice(0, 20).map(item => item.slice(0, 500)),
-        recommendations: result.recommendations.slice(0, 20).map(item => item.slice(0, 500)),
+        insights: result.insights.slice(0, 20).map((item) => item.slice(0, 500)),
+        recommendations: result.recommendations.slice(0, 20).map((item) => item.slice(0, 500)),
       };
     } catch {
-      return {
-        status: 'unavailable',
-        summary: 'Интеллектуальная интерпретация сейчас недоступна. Числовые результаты RFM-анализа сохранены.',
-        insights: [],
-        recommendations: [],
-      };
+      return unavailableInterpretation();
     }
   }
 }

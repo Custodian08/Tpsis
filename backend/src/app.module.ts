@@ -6,6 +6,7 @@ import { UsersModule } from './users/users.module';
 import { DataModule } from './data/data.module';
 import { RfmModule } from './rfm/rfm.module';
 import { SegmentsModule } from './segments/segments.module';
+import { AuditModule } from './audit/audit.module';
 import { HealthController } from './health.controller';
 
 @Module({
@@ -16,7 +17,9 @@ import { HealthController } from './health.controller';
       validate: (config) => {
         const jwtSecret = config.JWT_SECRET?.trim();
         if (!jwtSecret || jwtSecret.length < 32 || /^(your-|change-|replace-)/i.test(jwtSecret)) {
-          throw new Error('JWT_SECRET must be a randomly generated secret of at least 32 characters.');
+          throw new Error(
+            'JWT_SECRET must be a randomly generated secret of at least 32 characters.',
+          );
         }
         for (const variable of ['DB_PORT', 'PORT']) {
           const value = config[variable];
@@ -42,6 +45,7 @@ import { HealthController } from './health.controller';
       // Query parameters can include password hashes during account creation.
       logging: false,
     }),
+    AuditModule,
     AuthModule,
     UsersModule,
     DataModule,

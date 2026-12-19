@@ -56,6 +56,19 @@ export const rfmService = {
     return response.data;
   },
 
+  async exportAnalysis(id: number, filters: AnalysisClientFilters, format: 'csv' | 'json') {
+    const params = {
+      ...Object.fromEntries(Object.entries(filters).filter(([, value]) => value !== null && value !== '')),
+      format,
+    };
+    const response = await api.get<Blob>(`/rfm/results/${id}/export`, { params, responseType: 'blob' });
+    const disposition = response.headers['content-disposition'];
+    const suggestedName = typeof disposition === 'string'
+      ? /filename="?([a-zA-Z0-9._-]+)"?(?:;|$)/i.exec(disposition)?.[1]
+      : undefined;
+    return { content: response.data, fileName: suggestedName || `rfm_analysis_${id}.${format}` };
+  },
+
   async getAnalysisClient(configId: number, clientId: number): Promise<AnalysisClientDetail> {
     const response = await api.get<AnalysisClientDetail>(
       `/rfm/results/${configId}/clients/${clientId}`,

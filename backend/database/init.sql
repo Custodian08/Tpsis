@@ -66,7 +66,7 @@ CREATE TABLE IF NOT EXISTS segments (
     rfm_pattern VARCHAR(10) UNIQUE NOT NULL,
     description TEXT,
     client_count INTEGER DEFAULT 0,
-    avg_monetary DECIMAL(10, 2) DEFAULT 0,
+    avg_monetary DECIMAL(15, 2) DEFAULT 0,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -77,7 +77,7 @@ CREATE TABLE IF NOT EXISTS rfm_scores (
     analysis_config_id INTEGER NOT NULL,
     recency_days INTEGER NOT NULL,
     frequency_count INTEGER NOT NULL,
-    monetary_value DECIMAL(10, 2) NOT NULL,
+    monetary_value DECIMAL(15, 2) NOT NULL,
     r_score INTEGER NOT NULL,
     f_score INTEGER NOT NULL,
     m_score INTEGER NOT NULL,

@@ -1,6 +1,6 @@
 import 'dotenv/config';
 import assert from 'node:assert/strict';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { access, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -68,6 +68,9 @@ async function prepareDatabase() {
       'migrations/002_store_rfm_calculation_rules.sql',
       'migrations/003_reliability_constraints.sql',
       'migrations/004_client_data_ownership.sql',
+      'migrations/005_expand_monetary_precision.sql',
+      'migrations/006_analysis_snapshots.sql',
+      'migrations/007_audit_events.sql',
     ]) {
       await db.query(await readFile(path.join(databaseDir, file), 'utf8'));
       console.log(`PASS isolated DB: ${file}`);
@@ -85,19 +88,25 @@ async function main() {
 
   process.env.DB_DATABASE = qaDatabase;
   process.env.AI_SERVICE_URL = 'http://127.0.0.1:1';
-  const [{ NestFactory }, { ValidationPipe }, { json, urlencoded }, { AppModule }, { ApiExceptionFilter }] = await Promise.all([
+  const [{ NestFactory }, { ValidationPipe }, { json, urlencoded }, { AppModule }, { ApiExceptionFilter }, { AuditService }] = await Promise.all([
     import('@nestjs/core'),
     import('@nestjs/common'),
     import('express'),
     import('../dist/app.module.js'),
     import('../dist/common/filters/api-exception.filter.js'),
+    import('../dist/audit/audit.service.js'),
   ]);
 
   app = await NestFactory.create(AppModule, { bodyParser: false, logger: false });
+  app.use((req, res, next) => {
+    req.requestId = randomUUID();
+    res.setHeader('X-Request-Id', req.requestId);
+    next();
+  });
   app.use(json({ limit: '100kb' }));
   app.use(urlencoded({ extended: true, limit: '100kb' }));
   app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
-  app.useGlobalFilters(new ApiExceptionFilter());
+  app.useGlobalFilters(new ApiExceptionFilter(app.get(AuditService)));
   app.setGlobalPrefix('api');
   await app.listen(0, '127.0.0.1');
   const address = app.getHttpServer().address();
@@ -278,10 +287,212 @@ async function main() {
   check(Number(firstStatsWithExcelData.totalClients) === 2 && Number(firstStatsWithExcelData.totalTransactions) === 3,
     'confirmed Excel import updates only its owning account totals');
 
-  const logout = await request(baseUrl, '/api/auth/logout', { method: 'POST', cookie: cookie1 });
+  const analysisPath = '/api/rfm/results/' + analysis.analysisConfigId;
+  const detailPath = analysisPath + '/clients/' + clientPage.items[0].id;
+  const detail = async () => {
+    const response = await request(baseUrl, detailPath, { cookie: cookie1 });
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const original = await detail();
+  check(original.transactionSource === 'snapshot' && original.transactionsTotal === 2,
+    'completed historical detail serves original transactions');
+  const db = new Client({ ...dbConfig, database: qaDatabase });
+  await db.connect();
+  try {
+    const clientId = clientPage.items[0].id;
+    const savedResult = await (await request(baseUrl, analysisPath, { cookie: cookie1 })).json();
+    const savedSegment = savedResult.segments[0];
+    await db.query('DELETE FROM segments WHERE id=$1', [savedSegment.id]);
+    const afterCatalogDelete = await (await request(baseUrl, analysisPath, { cookie: cookie1 })).json();
+    check(afterCatalogDelete.segments[0]?.id === savedSegment.id &&
+      afterCatalogDelete.segments[0]?.segmentName === savedSegment.segmentName,
+    'historical segment identity and label survive catalog deletion');
+    const historicalSegment = await request(baseUrl, '/api/segments/' + savedSegment.id, { cookie: cookie1 });
+    check(historicalSegment.status === 200 && (await historicalSegment.json()).segmentName === savedSegment.segmentName,
+      'owned segment details remain available without a live catalog row');
+    await db.query("UPDATE clients SET full_name = 'Changed Profile' WHERE id = $1", [clientId]);
+    await db.query("INSERT INTO transactions (client_id, transaction_date, amount) VALUES ($1,'2026-03-02',5.50)", [clientId]);
+    await db.query("UPDATE transactions SET amount = 30 WHERE id = $1", [original.transactions[0].id]);
+    const historical = await detail();
+    check(historical.client.fullName === original.client.fullName &&
+      JSON.stringify(historical.transactions) === JSON.stringify(original.transactions),
+    'original client and transaction snapshots survive live mutations');
+    const freshResponse = await request(baseUrl, '/api/rfm/analyze', {
+      method: 'POST', cookie: cookie1, headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ startDate: '2026-03-01', endDate: '2026-03-02', quartilesCount: 5 }),
+    });
+    await expectStatus(freshResponse, 201, 'new analysis captures changed dataset');
+    const fresh = await freshResponse.json();
+    const freshView = await request(baseUrl, '/api/rfm/results/' + fresh.analysisConfigId + '/clients/' + clientId, { cookie: cookie1 });
+    const freshDetail = await freshView.json();
+    check(freshDetail.client.fullName === 'Changed Profile' && freshDetail.transactionsTotal === 3,
+      'new snapshot reflects profile and newly imported historical transaction');
+    await db.query(
+      "INSERT INTO transactions (client_id, transaction_date, amount) SELECT $1,'2026-03-02',-0.01 FROM generate_series(1,100)",
+      [clientId],
+    );
+    const largeResponse = await request(baseUrl, '/api/rfm/analyze', {
+      method: 'POST', cookie: cookie1, headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ startDate: '2026-03-01', endDate: '2026-03-02', quartilesCount: 5 }),
+    });
+    await expectStatus(largeResponse, 201, 'analysis captures more transactions than the historical detail limit');
+    const large = await largeResponse.json();
+    const largeView = await request(baseUrl, '/api/rfm/results/' + large.analysisConfigId + '/clients/' + clientId, { cookie: cookie1 });
+    const largeDetail = await largeView.json();
+    check(largeDetail.transactionsTotal === 103 && largeDetail.transactions.length === 100 &&
+      largeDetail.transactionsTruncated && largeDetail.transactions.every((row, i, rows) =>
+        i === 0 || row.transactionDate < rows[i - 1].transactionDate ||
+        (row.transactionDate === rows[i - 1].transactionDate && row.id < rows[i - 1].id)),
+    'snapshot reports exact count and applies deterministic detail limit');
+    if (process.env.RFM_E2E_BOUNDARY === '1') {
+      await db.query(
+        "INSERT INTO transactions (client_id, transaction_date, amount) SELECT $1,'2026-04-01',99999999.99 FROM generate_series(1,100000)",
+        [clientId],
+      );
+      const runBoundary = () => request(baseUrl, '/api/rfm/analyze', {
+        method: 'POST', cookie: cookie1, headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ startDate: '2026-04-01', endDate: '2026-04-01', quartilesCount: 5 }),
+      });
+      const boundary = await runBoundary();
+      await expectStatus(boundary, 201, 'analysis accepts exactly 100000 transactions');
+      const boundaryId = (await boundary.json()).analysisConfigId;
+      const counts = await db.query(`
+        SELECT score.monetary_value, score.frequency_count, count(snap.source_transaction_id)::int AS captured
+        FROM rfm_scores score JOIN analysis_transaction_snapshots snap ON snap.rfm_score_id=score.id
+        WHERE score.analysis_config_id=$1 GROUP BY score.id
+      `, [boundaryId]);
+      check(counts.rows[0].monetary_value === '9999999999000.00' &&
+        counts.rows[0].frequency_count === 100000 && counts.rows[0].captured === 100000,
+      'large snapshot preserves every transaction and exact maximum Monetary');
+      await db.query("INSERT INTO transactions (client_id, transaction_date, amount) VALUES ($1,'2026-04-01',0.01)", [clientId]);
+      await expectStatus(await runBoundary(), 400, 'analysis rejects 100001 selected transactions');
+    }
+    const exportResponse = await request(baseUrl, analysisPath + '/export?format=json', { cookie: cookie1 });
+    await expectStatus(exportResponse, 200, 'server generates historical JSON');
+    const exported = await exportResponse.json();
+    check(exported.analysis.snapshotStatus === 'complete' && exported.clients[0].fullName === 'Synthetic Client',
+      'server export uses captured snapshot profile');
+    const csvResponse = await request(baseUrl, analysisPath + '/export?format=csv', { cookie: cookie1 });
+    check(csvResponse.status === 200 && (await csvResponse.text()).includes('Synthetic Client'),
+      'server generates historical CSV from captured profile');
+    await expectStatus(await request(baseUrl, analysisPath + '/export?format=csv', { cookie: cookie2 }),
+      404, 'another account cannot export the snapshot');
+    await expectStatus(await request(baseUrl, '/api/users/admin/audit-events', { cookie: cookie2 }),
+      403, 'ordinary users cannot access the audit log');
+    const events = await db.query('SELECT event_type, outcome, metadata::text FROM audit_events');
+    check(events.rows.filter((event) => event.event_type === 'RFM_EXPORT_GENERATED' && event.outcome === 'success').length === 2,
+      'server logs each successful export once');
+    const exportId = exportResponse.headers.get('x-request-id');
+    const correlated = await db.query('SELECT event_type FROM audit_events WHERE request_id=$1', [exportId]);
+    check(correlated.rows.some((event) => event.event_type === 'RFM_EXPORT_REQUEST') &&
+      correlated.rows.some((event) => event.event_type === 'RFM_EXPORT_GENERATED'),
+    'export intent and generation share the HTTP request ID');
+    const serialized = JSON.stringify(events.rows);
+    check(![email1, email2, password, 'Synthetic Client', 'qa.csv'].some((value) => serialized.includes(value)),
+      'audit event metadata excludes test PII, password, and filename');
+    const mixedCase = await request(baseUrl, detailPath.toUpperCase(), { cookie: cookie1 });
+    await expectStatus(mixedCase, 200, 'case-insensitive historical detail resolves normally');
+    const mixedEvents = await db.query(
+      "SELECT count(*)::int AS total FROM audit_events WHERE request_id=$1 AND event_type='RFM_CLIENT_READ'",
+      [mixedCase.headers.get('x-request-id')],
+    );
+    check(mixedEvents.rows[0].total === 1, 'case-insensitive route does not bypass read audit');
+    const before = await db.query('SELECT count(*)::int AS total FROM analysis_configs');
+    await db.query(`
+      CREATE FUNCTION qa_reject_audit() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        IF NEW.event_type = 'RFM_ANALYZE' AND NEW.outcome = 'success' THEN
+          RAISE EXCEPTION 'synthetic audit write failure';
+        END IF;
+        RETURN NEW;
+      END $$;
+      CREATE TRIGGER qa_reject_audit BEFORE INSERT ON audit_events
+        FOR EACH ROW EXECUTE FUNCTION qa_reject_audit();
+    `);
+    const rejected = await request(baseUrl, '/api/rfm/analyze', {
+      method: 'POST', cookie: cookie1, headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ startDate: '2026-03-01', endDate: '2026-03-02', quartilesCount: 5 }),
+    });
+    check(rejected.status >= 500, 'failed mandatory audit does not report a successful RFM mutation');
+    const after = await db.query('SELECT count(*)::int AS total FROM analysis_configs');
+    check(before.rows[0].total === after.rows[0].total, 'mandatory audit failure rolls back RFM configuration');
+    await db.query('DROP TRIGGER qa_reject_audit ON audit_events');
+    await db.query(
+      "UPDATE analysis_configs SET snapshot_status='legacy', snapshot_captured_at=NULL WHERE id=$1",
+      [fresh.analysisConfigId],
+    );
+    const legacy = await request(baseUrl, '/api/rfm/results/' + fresh.analysisConfigId + '/clients/' + clientId, { cookie: cookie1 });
+    const legacyDetail = await legacy.json();
+    check(legacy.status === 200 && legacyDetail.transactionSource === 'unavailable' &&
+      legacyDetail.transactionsTotal === null && legacyDetail.transactions.length === 0,
+    'legacy detail preserves scores without substituting current transactions');
+
+    await db.query("UPDATE users SET role='admin' WHERE email=$1", [email2]);
+    const adminLogin = await request(baseUrl, '/api/auth/login', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: email2, password }),
+    });
+    await expectStatus(adminLogin, 201, 'active administrator can log in');
+    const adminCookie = authCookie(adminLogin);
+    const auditPath = '/api/users/admin/audit-events?pageSize=1&eventType=RFM_EXPORT_GENERATED';
+    const auditResponse = await request(baseUrl, auditPath, { cookie: adminCookie });
+    await expectStatus(auditResponse, 200, 'active administrator can read bounded audit results');
+    const auditPage = await auditResponse.json();
+    check(auditPage.items.length === 1 && auditPage.items[0].eventType === 'RFM_EXPORT_GENERATED' &&
+      typeof auditPage.nextCursor === 'string', 'audit filters and cursor return expected event');
+    const nextAuditResponse = await request(baseUrl, auditPath + '&cursor=' + encodeURIComponent(auditPage.nextCursor), { cookie: adminCookie });
+    const nextAuditPage = await nextAuditResponse.json();
+    check(nextAuditResponse.status === 200 && nextAuditPage.items.length === 1 &&
+      nextAuditPage.items[0].id !== auditPage.items[0].id, 'audit cursor lists the remaining event without duplicates');
+    const removal = await request(baseUrl, '/api/users/admin/accounts/' + (await db.query('SELECT id FROM users WHERE email=$1', [email1])).rows[0].id, {
+      method: 'DELETE', cookie: adminCookie,
+    });
+    check(removal.ok, 'administrator can delete snapshot owner');
+    const deleted = await db.query('SELECT count(*)::int AS total FROM analysis_configs WHERE id=$1', [analysis.analysisConfigId]);
+    check(deleted.rows[0].total === 0 && (await db.query("SELECT 1 FROM audit_events WHERE event_type='ACCOUNT_DELETE'")).rowCount === 1,
+      'owner data is removed and deletion audit event is retained');
+    await db.query("INSERT INTO audit_events (occurred_at,event_type,outcome) VALUES (now() - interval '181 days','APP_STARTED','success')");
+    const purge = await db.query('SELECT purge_expired_audit_events(1) AS removed');
+    check(purge.rows[0].removed === 1 &&
+      (await db.query("SELECT 1 FROM audit_events WHERE event_type='AUDIT_RETENTION_PURGE' AND metadata->>'rows'='1'")).rowCount === 1,
+    'retention removes expired events and records the bounded purge');
+    const wrongLogin = await request(baseUrl, '/api/auth/login', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: email2, password: 'wrong-password-canary' }),
+    });
+    await expectStatus(wrongLogin, 401, 'invalid credentials are rejected');
+    const loginEvents = await db.query(
+      "SELECT outcome, actor_user_id, metadata FROM audit_events WHERE request_id=$1 AND event_type='AUTH_LOGIN'",
+      [wrongLogin.headers.get('x-request-id')],
+    );
+    check(loginEvents.rows.length === 1 && loginEvents.rows[0].outcome === 'rejected' &&
+      loginEvents.rows[0].actor_user_id === null && Object.keys(loginEvents.rows[0].metadata).length === 0,
+    'rejected login is audited without credentials or unverified actor');
+    await db.query('UPDATE users SET is_active=false WHERE email=$1', [email2]);
+    const disabledAudit = await request(baseUrl, '/api/users/admin/audit-events', { cookie: adminCookie });
+    check([401, 403].includes(disabledAudit.status), 'disabled administrator loses access despite an existing JWT');
+    await db.query('UPDATE users SET is_active=true WHERE email=$1', [email2]);
+  } finally {
+    await db.end();
+  }
+
+  const logout = await request(baseUrl, '/api/auth/logout', { method: 'POST', cookie: cookie2 });
   await expectStatus(logout, 204, 'logout clears the session cookie');
   const clearedCookie = logout.headers.get('set-cookie') || '';
   check(/^rfm_access_token=;/i.test(clearedCookie) && /Max-Age=0|Expires=/i.test(clearedCookie), 'logout expires the browser cookie');
+  const logoutDb = new Client({ ...dbConfig, database: qaDatabase });
+  await logoutDb.connect();
+  try {
+    const logoutEvents = await logoutDb.query(
+      "SELECT actor_user_id FROM audit_events WHERE request_id=$1 AND event_type='AUTH_LOGOUT'",
+      [logout.headers.get('x-request-id')],
+    );
+    check(logoutEvents.rows.length === 1 && logoutEvents.rows[0].actor_user_id !== null,
+      'logout records the verified actor while clearing the cookie');
+  } finally {
+    await logoutDb.end();
+  }
   const loggedOutProfile = await request(baseUrl, '/api/auth/profile');
   await expectStatus(loggedOutProfile, 401, 'cleared session cannot access protected profile');
 

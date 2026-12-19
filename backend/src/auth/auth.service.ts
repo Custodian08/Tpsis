@@ -5,6 +5,8 @@ import { UsersService } from '../users/users.service';
 import { RegisterDto } from './dto/register.dto';
 import { LoginDto } from './dto/login.dto';
 
+import { AuditContext } from '../audit/audit.service';
+
 @Injectable()
 export class AuthService {
   constructor(
@@ -12,10 +14,10 @@ export class AuthService {
     private jwtService: JwtService,
   ) {}
 
-  async register(registerDto: RegisterDto) {
-    const user = await this.usersService.create(registerDto);
+  async register(registerDto: RegisterDto, context?: AuditContext) {
+    const user = await this.usersService.create(registerDto, context);
     const payload = { email: user.email, sub: user.id, role: user.role };
-    
+
     return {
       accessToken: this.jwtService.sign(payload),
       user: {
@@ -29,8 +31,13 @@ export class AuthService {
 
   async validateUser(email: string, password: string): Promise<any> {
     const user = await this.usersService.findByEmail(email);
-    if (user?.isActive && Buffer.byteLength(password, 'utf8') <= 72 && await this.verifyPassword(password, user.password)) {
-      const { password, ...result } = user;
+    if (
+      user?.isActive &&
+      Buffer.byteLength(password, 'utf8') <= 72 &&
+      (await this.verifyPassword(password, user.password))
+    ) {
+      // eslint-disable-next-line @typescript-eslint/no-unused-vars -- Exclude the password hash from the returned user.
+      const { password: passwordHash, ...result } = user;
       return result;
     }
     return null;
@@ -45,9 +52,9 @@ export class AuthService {
     if (!user) {
       throw new UnauthorizedException('Неверные учетные данные');
     }
-    
+
     const payload = { email: user.email, sub: user.id, role: user.role };
-    
+
     return {
       accessToken: this.jwtService.sign(payload),
       user: {

@@ -116,6 +116,8 @@ export interface AnalysisConfigSummary {
   analysisPeriod: number;
   quartilesCount: number;
   scoringMethodVersion: string;
+  snapshotStatus: 'legacy' | 'complete';
+  snapshotCapturedAt: string | null;
 }
 
 export interface AnalysisHistoryItem extends AnalysisConfigSummary {
@@ -195,7 +197,9 @@ export interface AnalysisClientDetail {
     segmentName: string;
   };
   transactions: Array<Pick<Transaction, 'id' | 'transactionDate' | 'amount' | 'itemsCount' | 'paymentMethod'>>;
-  transactionsTotal: number;
+  clientSource: 'snapshot' | 'unavailable' | 'current_period';
+  transactionSource: 'snapshot' | 'unavailable' | 'current_period';
+  transactionsTotal: number | null;
   transactionsTruncated: boolean;
 }
 

@@ -23,16 +23,52 @@ describe('RFM calculation rules', () => {
   });
 
   it('counts transaction rows, sums signed amounts in cents and anchors Recency to the reference day', () => {
-    const metrics = calculateClientMetrics([
-      { clientId: 1, transactionDate: '2025-01-01', amount: '0.10' },
-      { clientId: 1, transactionDate: '2025-01-05', amount: '0.20' },
-      { clientId: 1, transactionDate: '2025-01-03', amount: '-0.05' },
-      { clientId: 2, transactionDate: '2025-01-06', amount: '15.00' },
-    ], new Date('2025-01-10T00:00:00.000Z'));
+    const metrics = calculateClientMetrics(
+      [
+        { clientId: 1, transactionDate: '2025-01-01', amount: '0.10' },
+        { clientId: 1, transactionDate: '2025-01-05', amount: '0.20' },
+        { clientId: 1, transactionDate: '2025-01-03', amount: '-0.05' },
+        { clientId: 2, transactionDate: '2025-01-06', amount: '15.00' },
+      ],
+      new Date('2025-01-10T00:00:00.000Z'),
+    );
 
     expect(metrics).toEqual([
       { clientId: 1, recency: 5, frequency: 3, monetary: 0.25 },
       { clientId: 2, recency: 4, frequency: 1, monetary: 15 },
+    ]);
+  });
+
+  it.each([
+    ['99999999.99', 9_999_999_999_000],
+    ['-99999999.99', -9_999_999_999_000],
+  ])(
+    'sums the maximum supported analysis of signed amount %s without losing cents',
+    (amount, expected) => {
+      const transactions = Array.from({ length: 100_000 }, () => ({
+        clientId: 1,
+        transactionDate: '2025-01-01',
+        amount,
+      }));
+
+      expect(calculateClientMetrics(transactions, new Date('2025-01-02T00:00:00.000Z'))).toEqual([
+        { clientId: 1, recency: 1, frequency: 100_000, monetary: expected },
+      ]);
+    },
+  );
+
+  it('preserves cents when large positive and negative transaction totals cancel', () => {
+    const positive = { clientId: 1, transactionDate: '2025-01-01', amount: '99999999.99' };
+    const negative = { ...positive, amount: '-99999999.99' };
+    const transactions = [
+      ...Array.from({ length: 49_999 }, () => positive),
+      { ...positive, amount: '0.01' },
+      ...Array.from({ length: 49_999 }, () => negative),
+      { ...positive, amount: '-0.02' },
+    ];
+
+    expect(calculateClientMetrics(transactions, new Date('2025-01-02T00:00:00.000Z'))).toEqual([
+      { clientId: 1, recency: 1, frequency: 100_000, monetary: -0.01 },
     ]);
   });
 

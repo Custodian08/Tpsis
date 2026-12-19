@@ -130,7 +130,9 @@ export default function AnalysisHistoryPage() {
                       <TableCell align="right">{item.quartilesCount}</TableCell>
                       <TableCell align="right">{item.clientsAnalyzed}</TableCell>
                       <TableCell>
-                        {item.status === 'completed' ? 'Завершён' : 'Нет сохранённых оценок'}
+                        {item.status === 'completed'
+                          ? item.snapshotStatus === 'complete' ? 'Снимок сохранён' : 'Только оценки'
+                          : 'Нет сохранённых оценок'}
                       </TableCell>
                       <TableCell align="right">
                         <Button

@@ -1,4 +1,10 @@
-import { CanActivate, ExecutionContext, HttpException, HttpStatus, Injectable } from '@nestjs/common';
+import {
+  CanActivate,
+  ExecutionContext,
+  HttpException,
+  HttpStatus,
+  Injectable,
+} from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { RATE_LIMIT_POLICY } from '../decorators/rate-limit.decorator';
 
@@ -25,7 +31,12 @@ export class RequestThrottleGuard implements CanActivate {
     const request = context.switchToHttp().getRequest();
     const response = context.switchToHttp().getResponse();
     const address = request.ip || request.socket?.remoteAddress || 'unknown';
-    const key = `${address}:${context.getHandler().name}`;
+    // Authenticated routes run their JWT guard before this guard. Public
+    // routes retain their IP limit, in a separate identity namespace.
+    const userId = request.user?.userId;
+    const identity =
+      Number.isSafeInteger(userId) && userId > 0 ? `user:${userId}` : `ip:${address}`;
+    const key = `${identity}:${context.getHandler().name}`;
     const now = Date.now();
     let bucket = this.buckets.get(key);
 
@@ -35,8 +46,14 @@ export class RequestThrottleGuard implements CanActivate {
     }
 
     if (bucket.count >= policy.limit) {
-      response.setHeader('Retry-After', String(Math.max(1, Math.ceil((bucket.resetAt - now) / 1000))));
-      throw new HttpException('Слишком много запросов. Попробуйте позже.', HttpStatus.TOO_MANY_REQUESTS);
+      response.setHeader(
+        'Retry-After',
+        String(Math.max(1, Math.ceil((bucket.resetAt - now) / 1000))),
+      );
+      throw new HttpException(
+        'Слишком много запросов. Попробуйте позже.',
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
     }
 
     bucket.count += 1;

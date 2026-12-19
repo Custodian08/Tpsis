@@ -6,9 +6,13 @@ import * as csv from 'csv-parser';
 import * as XLSX from 'xlsx';
 import { Readable } from 'stream';
 
+import { AuditContext, AuditService } from '../audit/audit.service';
+
 const MAX_IMPORT_ROWS = 50_000;
 const MAX_IMPORT_FILE_SIZE_BYTES = 10 * 1024 * 1024;
 const MAX_VALIDATION_ERRORS = 100;
+const MAX_ITEMS_COUNT = 2_147_483_647;
+const IMPORT_CHUNK_SIZE = 500;
 
 interface ImportClientData {
   clientExternalId: string;
@@ -20,7 +24,7 @@ interface ImportClientData {
 
 interface ImportTransactionData {
   clientExternalId: string;
-  transactionDate: Date;
+  transactionDate: string;
   amount: number;
   itemsCount: number;
   paymentMethod: string | null;
@@ -28,12 +32,15 @@ interface ImportTransactionData {
 
 @Injectable()
 export class DataService {
-  constructor(private readonly dataSource: DataSource) {}
+  constructor(
+    private readonly dataSource: DataSource,
+    private readonly audit?: AuditService,
+  ) {}
 
-  async importFromCSV(file: Express.Multer.File, userId: number) {
+  async importFromCSV(file: Express.Multer.File, userId: number, context?: AuditContext) {
     this.validateFile(file, ['.csv']);
     const results = await this.parseCSV(file);
-    return this.processImportData(results, userId);
+    return this.processImportData(results, userId, true, false, { context, format: 'csv' });
   }
 
   async previewFromCSV(file: Express.Multer.File, userId: number) {
@@ -70,7 +77,11 @@ export class DataService {
         })
         .on('error', () => {
           if (!settled) {
-            reject(new BadRequestException('Не удалось прочитать CSV. Проверьте кодировку и структуру файла.'));
+            reject(
+              new BadRequestException(
+                'Не удалось прочитать CSV. Проверьте кодировку и структуру файла.',
+              ),
+            );
           }
         });
     });
@@ -96,7 +107,11 @@ export class DataService {
 
   private detectCsvSeparator(text: string): string {
     const firstLine = text.split(/\r?\n/, 1)[0] || '';
-    const counts = new Map([[',', 0], [';', 0], ['\t', 0]]);
+    const counts = new Map([
+      [',', 0],
+      [';', 0],
+      ['\t', 0],
+    ]);
     let quoted = false;
     for (let index = 0; index < firstLine.length; index += 1) {
       const character = firstLine[index];
@@ -110,34 +125,26 @@ export class DataService {
     return [...counts.entries()].sort((left, right) => right[1] - left[1])[0][0];
   }
 
-  async importFromExcel(file: Express.Multer.File, userId: number) {
+  async importFromExcel(file: Express.Multer.File, userId: number, context?: AuditContext) {
     this.validateFile(file, ['.xlsx', '.xls']);
-    try {
-      const workbook = XLSX.read(file.buffer, { type: 'buffer', cellDates: true });
-      const sheetName = workbook.SheetNames[0];
-      if (!sheetName) {
-        throw new BadRequestException('В книге Excel нет листа с данными');
-      }
-
-      const worksheet = workbook.Sheets[sheetName];
-      const range = worksheet['!ref'] ? XLSX.utils.decode_range(worksheet['!ref']) : null;
-      if (range && range.e.r > MAX_IMPORT_ROWS) {
-        throw new BadRequestException(`Файл превышает лимит в ${MAX_IMPORT_ROWS} строк`);
-      }
-      const jsonData = XLSX.utils.sheet_to_json<Record<string, unknown>>(worksheet, {
-        defval: '',
-      });
-      return await this.processImportData(jsonData, userId);
-    } catch (error) {
-      if (error instanceof BadRequestException) throw error;
-      throw new BadRequestException('Не удалось прочитать Excel. Проверьте формат и структуру файла.');
-    }
+    const { rows, date1904 } = this.readExcel(file);
+    return this.processImportData(rows, userId, true, date1904, {
+      context,
+      format: file.originalname.toLowerCase().endsWith('.xlsx') ? 'xlsx' : 'xls',
+    });
   }
 
   async previewFromExcel(file: Express.Multer.File, userId: number) {
     this.validateFile(file, ['.xlsx', '.xls']);
+    const { rows, date1904 } = this.readExcel(file);
+    return this.processImportData(rows, userId, false, date1904);
+  }
+
+  private readExcel(file: Express.Multer.File) {
     try {
-      const workbook = XLSX.read(file.buffer, { type: 'buffer', cellDates: true });
+      // Keep native Excel dates as serial numbers so that SSF can distinguish
+      // Excel's nonexistent 1900-02-29 from real dates and honor date1904.
+      const workbook = XLSX.read(file.buffer, { type: 'buffer', cellDates: false });
       const sheetName = workbook.SheetNames[0];
       if (!sheetName) {
         throw new BadRequestException('В книге Excel нет листа с данными');
@@ -148,11 +155,15 @@ export class DataService {
       if (range && range.e.r > MAX_IMPORT_ROWS) {
         throw new BadRequestException(`Файл превышает лимит в ${MAX_IMPORT_ROWS} строк`);
       }
-      const jsonData = XLSX.utils.sheet_to_json<Record<string, unknown>>(worksheet, { defval: '' });
-      return await this.processImportData(jsonData, userId, false);
+      const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(worksheet, {
+        defval: '',
+      });
+      return { rows, date1904: !!workbook.Workbook?.WBProps?.date1904 };
     } catch (error) {
       if (error instanceof BadRequestException) throw error;
-      throw new BadRequestException('Не удалось прочитать Excel. Проверьте формат и структуру файла.');
+      throw new BadRequestException(
+        'Не удалось прочитать Excel. Проверьте формат и структуру файла.',
+      );
     }
   }
 
@@ -174,6 +185,8 @@ export class DataService {
     data: Record<string, unknown>[],
     userId: number,
     persist = true,
+    date1904 = false,
+    audit?: { context?: AuditContext; format: string },
   ) {
     if (data.length === 0) {
       throw new BadRequestException('Файл не содержит строк с данными');
@@ -190,17 +203,45 @@ export class DataService {
 
     data.forEach((row, index) => {
       const rowNumber = index + 2;
+      const rowErrors: string[] = [];
       const clientIdValue = this.firstValue(row, ['client_id', 'clientId', 'id']);
-      const clientExternalId = clientIdValue == null ? '' : String(clientIdValue).trim();
+      const clientExternalId = this.validatedString(clientIdValue, 'client_id', 255, rowErrors);
       const dateValue = this.firstValue(row, ['transaction_date', 'transactionDate', 'date']);
       const amountValue = this.firstValue(row, ['amount', 'sum']);
-      const transactionDate = this.parseDate(dateValue);
+      const transactionDate = this.parseDate(dateValue, date1904);
       const amount = this.parseAmount(amountValue);
       const itemsCountValue = this.firstValue(row, ['items_count', 'itemsCount']);
       const itemsCount =
-        itemsCountValue == null || itemsCountValue === '' ? 1 : Number(itemsCountValue);
+        itemsCountValue == null || itemsCountValue === ''
+          ? 1
+          : typeof itemsCountValue === 'number' ||
+              (typeof itemsCountValue === 'string' &&
+                /^\+?\d+(?:\.0+)?$/.test(itemsCountValue.trim()))
+            ? Number(itemsCountValue)
+            : NaN;
+      // Validate every row, even when its client metadata will not be written.
+      const fullName = this.validatedString(
+        this.firstValue(row, ['full_name', 'fullName', 'name']),
+        'full_name',
+        255,
+        rowErrors,
+      );
+      const email = this.validatedString(this.firstValue(row, ['email']), 'email', 255, rowErrors);
+      const phone = this.validatedString(this.firstValue(row, ['phone']), 'phone', 50, rowErrors);
+      const clientType =
+        this.validatedString(
+          this.firstValue(row, ['client_type', 'clientType']),
+          'client_type',
+          50,
+          rowErrors,
+        ) || 'individual';
+      const paymentMethod = this.validatedString(
+        this.firstValue(row, ['payment_method', 'paymentMethod']),
+        'payment_method',
+        50,
+        rowErrors,
+      );
 
-      const rowErrors: string[] = [];
       if (!clientExternalId) rowErrors.push('не указан client_id');
       if (!transactionDate) rowErrors.push('некорректная дата покупки');
       if (amount === null) {
@@ -208,8 +249,8 @@ export class DataService {
           'сумма должна быть в допустимом диапазоне и содержать не более двух знаков после запятой',
         );
       }
-      if (!Number.isInteger(itemsCount) || itemsCount < 1) {
-        rowErrors.push('items_count должен быть целым числом не меньше 1');
+      if (!Number.isInteger(itemsCount) || itemsCount < 1 || itemsCount > MAX_ITEMS_COUNT) {
+        rowErrors.push(`items_count должен быть целым числом от 1 до ${MAX_ITEMS_COUNT}`);
       }
 
       if (rowErrors.length) {
@@ -225,11 +266,10 @@ export class DataService {
       if (!clientsByExternalId.has(clientExternalId)) {
         clientsByExternalId.set(clientExternalId, {
           clientExternalId,
-          fullName: this.optionalString(this.firstValue(row, ['full_name', 'fullName', 'name'])),
-          email: this.optionalString(this.firstValue(row, ['email'])),
-          phone: this.optionalString(this.firstValue(row, ['phone'])),
-          clientType:
-            this.optionalString(this.firstValue(row, ['client_type', 'clientType'])) || 'individual',
+          fullName,
+          email,
+          phone,
+          clientType,
         });
       }
 
@@ -238,7 +278,7 @@ export class DataService {
         transactionDate,
         amount,
         itemsCount,
-        paymentMethod: this.optionalString(this.firstValue(row, ['payment_method', 'paymentMethod'])),
+        paymentMethod,
       });
     });
 
@@ -252,16 +292,16 @@ export class DataService {
     }
 
     if (!persist) {
-      const dates = transactions.map(row => row.transactionDate.toISOString().slice(0, 10)).sort();
+      const dates = transactions.map((row) => row.transactionDate).sort();
       return {
         clientsInFile: clientsByExternalId.size,
         transactionsInFile: transactions.length,
         dateFrom: dates[0],
         dateTo: dates[dates.length - 1],
-        sampleRows: transactions.slice(0, 10).map(row => ({
+        sampleRows: transactions.slice(0, 10).map((row) => ({
           clientExternalId: row.clientExternalId,
           fullName: clientsByExternalId.get(row.clientExternalId)?.fullName || '',
-          transactionDate: row.transactionDate.toISOString().slice(0, 10),
+          transactionDate: row.transactionDate,
           amount: row.amount,
           itemsCount: row.itemsCount,
         })),
@@ -271,38 +311,79 @@ export class DataService {
     return this.dataSource.transaction(async (manager) => {
       const clientsRepository = manager.getRepository(Client);
       const transactionsRepository = manager.getRepository(Transaction);
-      const externalIds = [...clientsByExternalId.keys()];
-      const existingClients = externalIds.length
-        ? await clientsRepository.find({
-            where: { ownerUserId: userId, clientExternalId: In(externalIds) },
-          })
-        : [];
-      const clientIdMap = new Map(existingClients.map(client => [client.clientExternalId, client.id]));
+      const externalIds = [...clientsByExternalId.keys()].sort();
+      const existingClients: Client[] = [];
+      for (let offset = 0; offset < externalIds.length; offset += IMPORT_CHUNK_SIZE) {
+        existingClients.push(
+          ...(await clientsRepository.find({
+            where: {
+              ownerUserId: userId,
+              clientExternalId: In(externalIds.slice(offset, offset + IMPORT_CHUNK_SIZE)),
+            },
+          })),
+        );
+      }
+      const clientIdMap = new Map(
+        existingClients.map((client) => [client.clientExternalId, client.id]),
+      );
       const newClientData = externalIds
-        .filter(externalId => !clientIdMap.has(externalId))
-        .map(externalId => clientsByExternalId.get(externalId)!);
+        .filter((externalId) => !clientIdMap.has(externalId))
+        .map((externalId) => ({ ...clientsByExternalId.get(externalId)!, ownerUserId: userId }));
 
-      const savedClients = newClientData.length
-        ? await clientsRepository.save(
-          newClientData.map(client => clientsRepository.create({ ...client, ownerUserId: userId })),
-            { chunk: 500 },
-          )
-        : [];
-      savedClients.forEach(client => clientIdMap.set(client.clientExternalId, client.id));
+      let clientsImported = 0;
+      // The UNIQUE(owner_user_id, client_external_id) index resolves concurrent
+      // creation. A deterministic insertion order avoids conflicting lock order.
+      for (let offset = 0; offset < newClientData.length; offset += IMPORT_CHUNK_SIZE) {
+        const inserted = await clientsRepository
+          .createQueryBuilder()
+          .insert()
+          .into(Client)
+          .values(newClientData.slice(offset, offset + IMPORT_CHUNK_SIZE))
+          .orIgnore()
+          .returning('id')
+          .execute();
+        clientsImported += inserted.raw.length;
+      }
+      // Re-read after ON CONFLICT so purchases also link to rows inserted by
+      // another committed import; never overwrite existing client metadata.
+      clientIdMap.clear();
+      for (let offset = 0; offset < externalIds.length; offset += IMPORT_CHUNK_SIZE) {
+        const resolvedClients = await clientsRepository.find({
+          where: {
+            ownerUserId: userId,
+            clientExternalId: In(externalIds.slice(offset, offset + IMPORT_CHUNK_SIZE)),
+          },
+        });
+        resolvedClients.forEach((client) => clientIdMap.set(client.clientExternalId, client.id));
+      }
+      if (externalIds.some((externalId) => !clientIdMap.has(externalId))) {
+        throw new Error('Не удалось сопоставить клиентов с транзакциями');
+      }
 
-      const transactionEntities = transactions.map(transaction =>
+      const transactionEntities = transactions.map((transaction) =>
         transactionsRepository.create({
           clientId: clientIdMap.get(transaction.clientExternalId)!,
-          transactionDate: transaction.transactionDate,
+          // TypeORM's PostgreSQL DATE transformer accepts a calendar string;
+          // using it avoids conversion through the server's local time zone.
+          transactionDate: transaction.transactionDate as unknown as Date,
           amount: transaction.amount,
           itemsCount: transaction.itemsCount,
           paymentMethod: transaction.paymentMethod,
         }),
       );
-      await transactionsRepository.save(transactionEntities, { chunk: 500 });
+      await transactionsRepository.save(transactionEntities, { chunk: IMPORT_CHUNK_SIZE });
+      await this.audit?.append(
+        {
+          type: 'IMPORT_COMMIT',
+          outcome: 'success',
+          context: audit?.context,
+          metadata: { format: audit?.format, rows: transactionEntities.length },
+        },
+        manager,
+      );
 
       return {
-        clientsImported: savedClients.length,
+        clientsImported,
         transactionsImported: transactionEntities.length,
         errors: 0,
       };
@@ -310,8 +391,8 @@ export class DataService {
   }
 
   private firstValue(row: Record<string, unknown>, names: string[]) {
-    const aliases = new Set(names.map(name => name.toLowerCase()));
-    const matchingKey = Object.keys(row).find(key => aliases.has(key.trim().toLowerCase()));
+    const aliases = new Set(names.map((name) => name.toLowerCase()));
+    const matchingKey = Object.keys(row).find((key) => aliases.has(key.trim().toLowerCase()));
     if (matchingKey !== undefined) {
       const value = row[matchingKey];
       if (value !== undefined && value !== null && value !== '') return value;
@@ -324,15 +405,15 @@ export class DataService {
   }
 
   private validateHeaders(headers: string[]) {
-    const normalizedHeaders = new Set(headers.map(header => header.trim().toLowerCase()));
+    const normalizedHeaders = new Set(headers.map((header) => header.trim().toLowerCase()));
     const requiredColumns = [
       { names: ['client_id', 'clientId', 'id'], label: 'идентификатор клиента' },
       { names: ['transaction_date', 'transactionDate', 'date'], label: 'дата покупки' },
       { names: ['amount', 'sum'], label: 'сумма покупки' },
     ];
     const missingColumns = requiredColumns
-      .filter(column => !column.names.some(name => normalizedHeaders.has(name.toLowerCase())))
-      .map(column => column.label);
+      .filter((column) => !column.names.some((name) => normalizedHeaders.has(name.toLowerCase())))
+      .map((column) => column.label);
 
     if (missingColumns.length) {
       throw new BadRequestException(
@@ -341,52 +422,61 @@ export class DataService {
     }
   }
 
-  private optionalString(value: unknown): string | null {
+  private validatedString(
+    value: unknown,
+    field: string,
+    limit: number,
+    errors: string[],
+  ): string | null {
     if (value === undefined || value === null || value === '') return null;
-    return String(value).trim() || null;
+    if (typeof value !== 'string' && !(typeof value === 'number' && Number.isFinite(value))) {
+      errors.push(`${field}: ожидается текст или число`);
+      return null;
+    }
+    const text = String(value).trim();
+    if (text.includes('\u0000')) errors.push(`${field}: обнаружен недопустимый нулевой символ`);
+    if ([...text].length > limit)
+      errors.push(`${field}: длина не должна превышать ${limit} символов`);
+    return text || null;
   }
 
   private parseAmount(value: unknown): number | null {
-    if (value === undefined || value === null || value === '') return null;
-    if (typeof value === 'string' && !/^[+-]?\d+(?:\.\d{1,2})?$/.test(value.trim())) return null;
-    const amount = Number(value);
-    const hasAtMostTwoDecimals = Math.abs(amount * 100 - Math.round(amount * 100)) < 1e-8;
-    return Number.isFinite(amount) &&
-      hasAtMostTwoDecimals &&
-      Math.abs(amount) <= 99_999_999.99
-      ? amount
+    if (typeof value !== 'string' && typeof value !== 'number') return null;
+    // Validate the decimal representation rather than multiplying a large
+    // binary float by 100 (which can introduce sub-cent rounding artifacts).
+    const text = String(value).trim();
+    if (!/^[+-]?\d+(?:\.\d{1,2})?$/.test(text)) return null;
+    const amount = Number(text);
+    return Number.isFinite(amount) && Math.abs(amount) <= 99_999_999.99 ? amount : null;
+  }
+
+  private parseDate(value: unknown, date1904: boolean): string | null {
+    if (typeof value === 'number' && Number.isFinite(value)) {
+      const parts = XLSX.SSF.parse_date_code(value, { date1904 });
+      return parts ? this.calendarDate(parts.y, parts.m, parts.d) : null;
+    }
+    if (value instanceof Date && !Number.isNaN(value.getTime())) {
+      return this.calendarDate(value.getUTCFullYear(), value.getUTCMonth() + 1, value.getUTCDate());
+    }
+    if (typeof value !== 'string') return null;
+    const isoDate = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value.trim());
+    return isoDate
+      ? this.calendarDate(Number(isoDate[1]), Number(isoDate[2]), Number(isoDate[3]))
       : null;
   }
 
-  private parseDate(value: unknown): Date | null {
-    if (value === undefined || value === null || value === '') return null;
-
-    let date: Date;
-    if (value instanceof Date) {
-      date = value;
-    } else if (typeof value === 'number' && Number.isFinite(value)) {
-      const parts = XLSX.SSF.parse_date_code(value);
-      if (!parts) return null;
-      date = new Date(Date.UTC(parts.y, parts.m - 1, parts.d));
-    } else {
-      const text = String(value).trim();
-      const isoDate = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
-      if (isoDate) {
-        const [, year, month, day] = isoDate;
-        date = new Date(Date.UTC(Number(year), Number(month) - 1, Number(day)));
-        if (
-          date.getUTCFullYear() !== Number(year) ||
-          date.getUTCMonth() !== Number(month) - 1 ||
-          date.getUTCDate() !== Number(day)
-        ) {
-          return null;
-        }
-      } else {
-        date = new Date(text);
-      }
+  private calendarDate(year: number, month: number, day: number): string | null {
+    if (year < 1 || year > 9999) return null;
+    const date = new Date(0);
+    date.setUTCFullYear(year, month - 1, day);
+    if (
+      date.getUTCFullYear() !== year ||
+      date.getUTCMonth() !== month - 1 ||
+      date.getUTCDate() !== day
+    ) {
+      return null;
     }
-
-    return Number.isNaN(date.getTime()) ? null : date;
+    return date.toISOString().slice(0, 10);
   }
 
   async getClients(query: { page?: number; pageSize?: number; search?: string }, userId: number) {
@@ -395,9 +485,12 @@ export class DataService {
     const qb = this.dataSource.getRepository(Client).createQueryBuilder('client');
     qb.where('client.ownerUserId = :userId', { userId });
     if (query.search?.trim()) {
-      qb.andWhere('(client.fullName ILIKE :search OR client.clientExternalId ILIKE :search OR client.email ILIKE :search)', {
-        search: `%${query.search.trim()}%`,
-      });
+      qb.andWhere(
+        '(client.fullName ILIKE :search OR client.clientExternalId ILIKE :search OR client.email ILIKE :search)',
+        {
+          search: `%${query.search.trim()}%`,
+        },
+      );
     }
     const [items, total] = await qb
       .orderBy('client.id', 'ASC')
@@ -407,19 +500,33 @@ export class DataService {
     return { items, page, pageSize, total, totalPages: Math.ceil(total / pageSize) };
   }
 
-  async getTransactions(query: { page?: number; pageSize?: number; search?: string; clientId?: number; dateFrom?: string; dateTo?: string }, userId: number) {
+  async getTransactions(
+    query: {
+      page?: number;
+      pageSize?: number;
+      search?: string;
+      clientId?: number;
+      dateFrom?: string;
+      dateTo?: string;
+    },
+    userId: number,
+  ) {
     if (query.dateFrom && query.dateTo && query.dateFrom > query.dateTo) {
       throw new BadRequestException('Начальная дата фильтра должна быть раньше конечной');
     }
     const page = query.page || 1;
     const pageSize = query.pageSize || 25;
-    const qb = this.dataSource.getRepository(Transaction)
+    const qb = this.dataSource
+      .getRepository(Transaction)
       .createQueryBuilder('transaction')
       .innerJoin('transaction.client', 'client');
     qb.where('client.ownerUserId = :userId', { userId });
-    if (query.clientId) qb.andWhere('transaction.clientId = :clientId', { clientId: query.clientId });
-    if (query.dateFrom) qb.andWhere('transaction.transactionDate >= :dateFrom', { dateFrom: query.dateFrom });
-    if (query.dateTo) qb.andWhere('transaction.transactionDate <= :dateTo', { dateTo: query.dateTo });
+    if (query.clientId)
+      qb.andWhere('transaction.clientId = :clientId', { clientId: query.clientId });
+    if (query.dateFrom)
+      qb.andWhere('transaction.transactionDate >= :dateFrom', { dateFrom: query.dateFrom });
+    if (query.dateTo)
+      qb.andWhere('transaction.transactionDate <= :dateTo', { dateTo: query.dateTo });
     if (query.search?.trim()) {
       qb.andWhere('(client.fullName ILIKE :search OR client.clientExternalId ILIKE :search)', {
         search: `%${query.search.trim()}%`,
@@ -432,7 +539,7 @@ export class DataService {
       .take(pageSize)
       .getManyAndCount();
     return {
-      items: items.map(transaction => ({ ...transaction, amount: Number(transaction.amount) })),
+      items: items.map((transaction) => ({ ...transaction, amount: Number(transaction.amount) })),
       page,
       pageSize,
       total,

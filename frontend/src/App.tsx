@@ -15,6 +15,8 @@ const SegmentsPage = lazy(() => import('./pages/SegmentsPage'));
 const ExportPage = lazy(() => import('./pages/ExportPage'));
 const AnalysisHistoryPage = lazy(() => import('./pages/AnalysisHistoryPage'));
 const AnalysisResultPage = lazy(() => import('./pages/AnalysisResultPage'));
+const AdminUsersPage = lazy(() => import('./pages/AdminUsersPage'));
+const AdminAuditPage = lazy(() => import('./pages/AdminAuditPage'));
 
 const theme = createTheme({
   palette: {
@@ -126,7 +128,7 @@ const theme = createTheme({
 });
 
 function App() {
-  const { isAuthenticated } = useAuthStore();
+  const { isAuthenticated, user } = useAuthStore();
 
   return (
     <ThemeProvider theme={theme}>
@@ -146,6 +148,8 @@ function App() {
               <Route path="visualization" element={<VisualizationPage />} />
               <Route path="segments" element={<SegmentsPage />} />
               <Route path="export" element={<ExportPage />} />
+              <Route path="admin/users" element={user?.role === 'admin' ? <AdminUsersPage /> : <Navigate to="/dashboard" replace />} />
+              <Route path="admin/audit" element={user?.role === 'admin' ? <AdminAuditPage /> : <Navigate to="/dashboard" replace />} />
             </Route>
           </Routes>
         </Suspense>

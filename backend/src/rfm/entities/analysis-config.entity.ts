@@ -47,9 +47,15 @@ export class AnalysisConfig {
     recommendations: string[];
   } | null;
 
+  @Column({ name: 'snapshot_status', type: 'varchar', default: 'legacy' })
+  snapshotStatus: 'legacy' | 'complete';
+
+  @Column({ name: 'snapshot_captured_at', type: 'timestamptz', nullable: true })
+  snapshotCapturedAt: Date | null;
+
   @CreateDateColumn({ name: 'created_at' })
   createdAt: Date;
 
-  @OneToMany(() => RfmScore, rfmScore => rfmScore.analysisConfig)
+  @OneToMany(() => RfmScore, (rfmScore) => rfmScore.analysisConfig)
   rfmScores: RfmScore[];
 }

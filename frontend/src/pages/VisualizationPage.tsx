@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Alert,
@@ -7,12 +7,8 @@ import {
   Card,
   CardContent,
   CircularProgress,
-  FormControl,
   Grid,
-  InputLabel,
-  MenuItem,
   Paper,
-  Select,
   Typography,
 } from '@mui/material';
 import {
@@ -24,11 +20,14 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { rfmService } from '../services/rfm.service';
-import { AnalysisHistoryItem, AnalysisSegmentSummary, FilteredAnalysisResults } from '../types';
-import { getApiErrorMessage } from '../utils/apiErrorMessage';
+import AnalysisHistoryPicker from '../components/AnalysisHistoryPicker';
+import { useAnalysisResults } from '../hooks/useAnalysisResults';
+import { AnalysisClientFilters, AnalysisHistoryItem, AnalysisSegmentSummary } from '../types';
 
 const currency = new Intl.NumberFormat('ru-RU', { style: 'currency', currency: 'BYN' });
+const visualizationFilters: AnalysisClientFilters = {
+  search: '', segmentPattern: '', minR: null, maxR: null, minF: null, maxF: null, minM: null, maxM: null,
+};
 
 function ScoreDistribution({
   dimension,
@@ -74,39 +73,8 @@ function ScoreDistribution({
 
 export default function VisualizationPage() {
   const navigate = useNavigate();
-  const [analyses, setAnalyses] = useState<AnalysisHistoryItem[]>([]);
-  const [analysisId, setAnalysisId] = useState('');
-  const [results, setResults] = useState<FilteredAnalysisResults | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
-
-  useEffect(() => {
-    let active = true;
-    rfmService.getAnalysisHistory({ page: 1, pageSize: 100 })
-      .then(history => {
-        if (!active) return;
-        const completed = history.items.filter(item => item.status === 'completed');
-        setAnalyses(completed);
-        setAnalysisId(current => current || String(completed[0]?.id || ''));
-      })
-      .catch(err => { if (active) setError(getApiErrorMessage(err, 'Не удалось загрузить историю анализов.')); })
-      .finally(() => { if (active) setLoading(false); });
-    return () => { active = false; };
-  }, []);
-
-  useEffect(() => {
-    if (!analysisId) { setResults(null); return; }
-    let active = true;
-    setLoading(true);
-    setError('');
-    rfmService.getAnalysisClients(Number(analysisId), {
-      search: '', segmentPattern: '', minR: null, maxR: null, minF: null, maxF: null, minM: null, maxM: null,
-    }, 1, 25)
-      .then(data => { if (active) setResults(data); })
-      .catch(err => { if (active) setError(getApiErrorMessage(err, 'Не удалось загрузить результат анализа.')); })
-      .finally(() => { if (active) setLoading(false); });
-    return () => { active = false; };
-  }, [analysisId]);
+  const [selectedAnalysis, setSelectedAnalysis] = useState<AnalysisHistoryItem | null>(null);
+  const { data: results, loading, error, retry } = useAnalysisResults(selectedAnalysis?.id ?? null, visualizationFilters);
 
   const maxCell = useMemo(
     () => Math.max(1, ...(results?.segments.map(segment => segment.clientCount) || [1])),
@@ -132,24 +100,20 @@ export default function VisualizationPage() {
   }, [results]);
 
   const openSegment = (pattern: string) => {
-    if (analysisId) navigate(`/analyses/${analysisId}?segmentPattern=${encodeURIComponent(pattern)}`);
+    if (results) navigate(`/analyses/${results.analysisConfig.id}?segmentPattern=${encodeURIComponent(pattern)}`);
   };
   const openScore = (dimension: 'R' | 'F' | 'M', score: number) => {
-    if (!analysisId) return;
+    if (!results) return;
     const key = dimension.toLowerCase();
-    navigate(`/analyses/${analysisId}?min${key.toUpperCase()}=${score}&max${key.toUpperCase()}=${score}`);
+    navigate(`/analyses/${results.analysisConfig.id}?min${key.toUpperCase()}=${score}&max${key.toUpperCase()}=${score}`);
   };
   const openCell = (rScore: number, fScore: number, clientCount: number) => {
-    if (!analysisId || clientCount === 0) return;
-    navigate(`/analyses/${analysisId}?minR=${rScore}&maxR=${rScore}&minF=${fScore}&maxF=${fScore}`);
+    if (!results || clientCount === 0) return;
+    navigate(`/analyses/${results.analysisConfig.id}?minR=${rScore}&maxR=${rScore}&minF=${fScore}&maxF=${fScore}`);
   };
 
   const chartHeight = (count: number) => Math.max(320, count * 34 + 85);
   const chartLabel = (pattern: string) => results?.segments.find(segment => segment.rfmPattern === pattern)?.segmentName || pattern;
-
-  if (loading && analyses.length === 0) {
-    return <Box sx={{ display: 'flex', justifyContent: 'center', mt: 4 }}><CircularProgress /></Box>;
-  }
 
   return (
     <Box>
@@ -157,25 +121,11 @@ export default function VisualizationPage() {
       <Typography variant="body1" color="text.secondary" gutterBottom>
         Короткие подписи показывают RFM-код или балл. Наведите на диаграмму для пояснений, нажмите элемент для списка клиентов.
       </Typography>
-      {error && <Alert severity="error" sx={{ mb: 2 }} action={<Button color="inherit" size="small" onClick={() => window.location.reload()}>Повторить</Button>}>{error}</Alert>}
-
-      {analyses.length > 0 && (
-        <FormControl fullWidth sx={{ mt: 2, mb: 3 }}>
-          <InputLabel id="visual-analysis-label">Запуск анализа</InputLabel>
-          <Select labelId="visual-analysis-label" label="Запуск анализа" value={analysisId} onChange={event => setAnalysisId(event.target.value)}>
-            {analyses.map(item => (
-              <MenuItem value={String(item.id)} key={item.id}>
-                {new Date(item.createdAt).toLocaleString('ru-RU')} · {item.periodStart || 'старый запуск'} — {item.periodEnd || '—'} · {item.clientsAnalyzed} клиентов
-              </MenuItem>
-            ))}
-          </Select>
-        </FormControl>
-      )}
-
-      {!loading && analyses.length === 0 && !error && (
-        <Alert severity="info">Пока нет сохранённых запусков с результатами. Сначала выполните RFM-анализ.</Alert>
-      )}
-      {loading && results && <Box sx={{ display: 'flex', justifyContent: 'center', p: 2 }}><CircularProgress size={28} /></Box>}
+      <Box sx={{ mt: 2, mb: 3 }}>
+        <AnalysisHistoryPicker labelId="visual-analysis-label" selected={selectedAnalysis} onSelect={setSelectedAnalysis} />
+      </Box>
+      {error && <Alert severity="error" sx={{ mb: 2 }} action={<Button color="inherit" size="small" onClick={retry}>Повторить</Button>}>{error}</Alert>}
+      {loading && <Box sx={{ display: 'flex', justifyContent: 'center', p: 2 }}><CircularProgress size={28} /></Box>}
 
       {results && !loading && (
         <>
@@ -275,7 +225,7 @@ export default function VisualizationPage() {
               </Grid>
             </>
           )}
-          <Button sx={{ mt: 2 }} onClick={() => navigate(`/analyses/${analysisId}`)}>Открыть таблицу клиентов</Button>
+          <Button sx={{ mt: 2 }} onClick={() => navigate(`/analyses/${results.analysisConfig.id}`)}>Открыть таблицу клиентов</Button>
         </>
       )}
     </Box>

@@ -5,6 +5,8 @@ import { randomUUID } from 'crypto';
 import { AppModule } from './app.module';
 import { ApiExceptionFilter } from './common/filters/api-exception.filter';
 
+import { AuditService } from './audit/audit.service';
+
 async function bootstrap() {
   const app = await NestFactory.create(AppModule, { bodyParser: false });
   app.use((request, response, next) => {
@@ -25,30 +27,34 @@ async function bootstrap() {
     }
     next();
   });
-  
+
   // Глобальная валидация
-  app.useGlobalPipes(new ValidationPipe({
-    whitelist: true,
-    forbidNonWhitelisted: true,
-    transform: true,
-  }));
-  app.useGlobalFilters(new ApiExceptionFilter());
-  
+  app.useGlobalPipes(
+    new ValidationPipe({
+      whitelist: true,
+      forbidNonWhitelisted: true,
+      transform: true,
+    }),
+  );
+  app.useGlobalFilters(new ApiExceptionFilter(app.get(AuditService)));
+
   // CORS для фронтенда
   app.enableCors({
     origin: process.env.FRONTEND_URL || 'http://localhost:5173',
     credentials: true,
   });
-  
+
   // Префикс для всех API маршрутов
   app.setGlobalPrefix('api');
-  
+
   const port = Number(process.env.PORT || 3000);
   await app.listen(port);
   new Logger('Bootstrap').log(`Приложение запущено на порту ${port}`);
 }
-bootstrap().catch(error => {
+bootstrap().catch((error) => {
   // Startup diagnostics intentionally omit error details that could contain environment values.
-  new Logger('Bootstrap').error(`Запуск приложения не удался (${error instanceof Error ? error.name : 'UnknownError'}). Проверьте конфигурацию и доступность БД.`);
+  new Logger('Bootstrap').error(
+    `Запуск приложения не удался (${error instanceof Error ? error.name : 'UnknownError'}). Проверьте конфигурацию и доступность БД.`,
+  );
   process.exitCode = 1;
 });

@@ -50,11 +50,14 @@ export function calculateClientMetrics(
   transactions: RfmTransactionInput[],
   referenceDate: Date,
 ): RfmClientMetrics[] {
-  const clients = new Map<number, {
-    frequency: number;
-    monetaryCents: number;
-    lastTransactionDate: Date;
-  }>();
+  const clients = new Map<
+    number,
+    {
+      frequency: number;
+      monetaryCents: number;
+      lastTransactionDate: Date;
+    }
+  >();
 
   for (const transaction of transactions) {
     const transactionDate = new Date(transaction.transactionDate);
@@ -64,6 +67,9 @@ export function calculateClientMetrics(
       lastTransactionDate: transactionDate,
     };
     client.frequency += 1;
+    // At most 100,000 transactions of +/-99,999,999.99 are admitted by
+    // the service. Their absolute sum in cents is below MAX_SAFE_INTEGER,
+    // so sum integer cents (including returns) before converting to BYN.
     client.monetaryCents += Math.round(Number(transaction.amount) * 100);
     if (transactionDate > client.lastTransactionDate) {
       client.lastTransactionDate = transactionDate;
@@ -101,16 +107,15 @@ export function calculateRankScores(
       groupEnd += 1;
     }
 
-    const percentile = sorted.length === 1
-      ? 0.5
-      : ((groupStart + groupEnd) / 2) / (sorted.length - 1);
+    const percentile =
+      sorted.length === 1 ? 0.5 : (groupStart + groupEnd) / 2 / (sorted.length - 1);
     const orientedPercentile = lowerIsBetter ? 1 - percentile : percentile;
     const score = Math.min(scoreCount, Math.floor(orientedPercentile * scoreCount) + 1);
     scoresByValue.set(sorted[groupStart], score);
     groupStart = groupEnd + 1;
   }
 
-  return values.map(value => scoresByValue.get(value)!);
+  return values.map((value) => scoresByValue.get(value)!);
 }
 
 export function getScoreLevel(score: number, scoreCount: number): ScoreLevel {

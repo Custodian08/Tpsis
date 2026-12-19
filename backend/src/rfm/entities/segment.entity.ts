@@ -1,4 +1,11 @@
-import { Entity, Column, PrimaryGeneratedColumn, CreateDateColumn, ManyToMany, JoinTable } from 'typeorm';
+import {
+  Entity,
+  Column,
+  PrimaryGeneratedColumn,
+  CreateDateColumn,
+  ManyToMany,
+  JoinTable,
+} from 'typeorm';
 import { RfmScore } from './rfm-score.entity';
 
 @Entity('segments')
@@ -18,17 +25,17 @@ export class Segment {
   @Column({ name: 'client_count', default: 0 })
   clientCount: number;
 
-  @Column({ name: 'avg_monetary', type: 'decimal', precision: 10, scale: 2, default: 0 })
+  @Column({ name: 'avg_monetary', type: 'decimal', precision: 15, scale: 2, default: 0 })
   avgMonetary: number;
 
   @CreateDateColumn({ name: 'created_at' })
   createdAt: Date;
 
-  @ManyToMany(() => RfmScore, rfmScore => rfmScore.segments)
+  @ManyToMany(() => RfmScore, (rfmScore) => rfmScore.segments)
   @JoinTable({
     name: 'segment_rfm_scores',
     joinColumn: { name: 'segment_id', referencedColumnName: 'id' },
-    inverseJoinColumn: { name: 'rfm_score_id', referencedColumnName: 'id' }
+    inverseJoinColumn: { name: 'rfm_score_id', referencedColumnName: 'id' },
   })
   rfmScores: RfmScore[];
 }

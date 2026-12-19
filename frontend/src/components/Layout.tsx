@@ -27,6 +27,7 @@ import {
   Logout as LogoutIcon,
   TrendingUp as TrendingUpIcon,
   History as HistoryIcon,
+  AdminPanelSettings as AdminPanelSettingsIcon,
 } from '@mui/icons-material';
 import { useNavigate, useLocation, Outlet } from 'react-router-dom';
 import { useAuthStore } from '../store/authStore';
@@ -49,9 +50,13 @@ export default function Layout() {
   const navigate = useNavigate();
   const location = useLocation();
   const { user, logout } = useAuthStore();
+  const visibleMenuItems = user?.role === 'admin'
+    ? [...menuItems, { text: 'Пользователи', icon: <AdminPanelSettingsIcon />, path: '/admin/users' },
+      { text: 'Журнал действий', icon: <HistoryIcon />, path: '/admin/audit' }]
+    : menuItems;
   const isMenuItemSelected = (path: string) =>
     location.pathname === path || (path === '/analysis-history' && location.pathname.startsWith('/analyses/'));
-  const pageTitle = menuItems.find(item => isMenuItemSelected(item.path))?.text || 'RFM Analysis';
+  const pageTitle = visibleMenuItems.find(item => isMenuItemSelected(item.path))?.text || 'RFM Analysis';
 
   const handleDrawerToggle = () => {
     setMobileOpen(!mobileOpen);
@@ -87,7 +92,7 @@ export default function Layout() {
       </Toolbar>
       <Box sx={{ height: 1, bgcolor: 'rgba(255,255,255,0.08)' }} />
       <List sx={{ px: 1.5, pt: 0.5 }}>
-        {menuItems.map((item) => (
+        {visibleMenuItems.map((item) => (
           <ListItem key={item.text} disablePadding sx={{ mb: 0.5 }}>
             <ListItemButton
               selected={isMenuItemSelected(item.path)}

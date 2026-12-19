@@ -1,4 +1,14 @@
-import { Controller, Post, Get, UseInterceptors, UploadedFile, BadRequestException, UseGuards, Query, Request } from '@nestjs/common';
+import {
+  Controller,
+  Post,
+  Get,
+  UseInterceptors,
+  UploadedFile,
+  BadRequestException,
+  UseGuards,
+  Query,
+  Request,
+} from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { DataService } from './data.service';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
@@ -7,6 +17,8 @@ import { RateLimit } from '../common/decorators/rate-limit.decorator';
 import { DataQueryDto } from './dto/data-query.dto';
 
 const MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024;
+
+import { auditContext } from '../audit/audit.service';
 
 @Controller('data')
 @UseGuards(JwtAuthGuard)
@@ -51,7 +63,7 @@ export class DataController {
     if (!file) {
       throw new BadRequestException('Файл не загружен');
     }
-    return this.dataService.importFromCSV(file, request.user.userId);
+    return this.dataService.importFromCSV(file, request.user.userId, auditContext(request));
   }
 
   @Post('import/excel')
@@ -66,7 +78,7 @@ export class DataController {
     if (!file) {
       throw new BadRequestException('Файл не загружен');
     }
-    return this.dataService.importFromExcel(file, request.user.userId);
+    return this.dataService.importFromExcel(file, request.user.userId, auditContext(request));
   }
 
   @Get('clients')

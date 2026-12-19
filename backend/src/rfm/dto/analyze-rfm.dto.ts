@@ -1,4 +1,4 @@
-import { IsDateString, IsInt, IsOptional, Matches, Max, Min } from 'class-validator';
+import { IsDateString, IsInt, Matches, Max, Min, ValidateIf } from 'class-validator';
 
 export class AnalyzeRfmDto {
   @IsDateString({ strict: true })
@@ -9,7 +9,7 @@ export class AnalyzeRfmDto {
   @Matches(/^\d{4}-\d{2}-\d{2}$/)
   endDate: string;
 
-  @IsOptional()
+  @ValidateIf((_, value) => value !== undefined)
   @IsInt()
   @Min(3)
   @Max(10)

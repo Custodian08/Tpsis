@@ -31,6 +31,29 @@ function assertDatabaseError(callback, expectedCode, description) {
   );
 }
 
+async function assertMonetaryPrecision(db, aggregatePrecision) {
+  const { rows } = await db.query(`
+    SELECT table_name, column_name, numeric_precision, numeric_scale
+    FROM information_schema.columns
+    WHERE table_schema = 'public' AND (
+      (table_name = 'transactions' AND column_name = 'amount') OR
+      (table_name = 'rfm_scores' AND column_name = 'monetary_value') OR
+      (table_name = 'segments' AND column_name = 'avg_monetary')
+    )
+  `);
+  const expected = new Map([
+    ['transactions.amount', 10],
+    ['rfm_scores.monetary_value', aggregatePrecision],
+    ['segments.avg_monetary', aggregatePrecision],
+  ]);
+  if (rows.length !== expected.size || rows.some(row =>
+    Number(row.numeric_precision) !== expected.get(`${row.table_name}.${row.column_name}`) ||
+    Number(row.numeric_scale) !== 2
+  )) {
+    throw new Error('transaction/aggregate monetary precision does not match expected schema');
+  }
+}
+
 async function main() {
   await admin.connect();
   await admin.query(`CREATE DATABASE "${qaDatabase}"`);
@@ -49,6 +72,14 @@ async function main() {
       await db.query(await readFile(path.join(databaseDir, file), 'utf8'));
       console.log(`PASS ${file}`);
     }
+
+    await assertMonetaryPrecision(db, 15);
+    console.log('PASS fresh schema supports widened aggregate monetary precision');
+    // Reproduce the pre-005 aggregate schema in this empty temporary database
+    // so the migration also exercises an actual upgrade, not merely a rerun.
+    await db.query(`ALTER TABLE rfm_scores ALTER COLUMN monetary_value TYPE NUMERIC(10, 2);
+                    ALTER TABLE segments ALTER COLUMN avg_monetary TYPE NUMERIC(10, 2);`);
+    await assertMonetaryPrecision(db, 10);
 
     const user = await db.query(
       "INSERT INTO users (email, password, full_name) VALUES ('qa@example.invalid', 'test-hash', 'QA User') RETURNING id",
@@ -141,6 +172,48 @@ async function main() {
     );
     console.log('PASS external client ID can repeat across accounts only');
 
+    const legacySegment = await db.query(
+      "INSERT INTO segments (segment_name, rfm_pattern, avg_monetary) VALUES ('QA legacy group', '555', 10.25) RETURNING id",
+    );
+    const segmentId = legacySegment.rows[0].id;
+    const migration005 = await readFile(path.join(databaseDir, 'migrations/005_expand_monetary_precision.sql'), 'utf8');
+    await db.query(migration005);
+    await assertMonetaryPrecision(db, 15);
+
+    const oldScore = await db.query(
+      'SELECT monetary_value FROM rfm_scores WHERE client_id = $1 AND analysis_config_id = $2', scoreValues,
+    );
+    const oldSegment = await db.query('SELECT avg_monetary FROM segments WHERE id = $1', [segmentId]);
+    if (oldScore.rows[0].monetary_value !== '10.00' || oldSegment.rows[0].avg_monetary !== '10.25') {
+      throw new Error('migration 005 did not preserve existing monetary values');
+    }
+    console.log('PASS migration 005 preserves existing monetary values');
+
+    const supportedAggregate = '9999999999000.00'; // 100,000 * 99,999,999.99
+    await db.query(
+      'UPDATE rfm_scores SET monetary_value = $3 WHERE client_id = $1 AND analysis_config_id = $2',
+      [...scoreValues, supportedAggregate],
+    );
+    await db.query('UPDATE segments SET avg_monetary = $2 WHERE id = $1', [segmentId, `-${supportedAggregate}`]);
+    await db.query(migration005);
+    await assertMonetaryPrecision(db, 15);
+    const widenedScore = await db.query(
+      'SELECT monetary_value FROM rfm_scores WHERE client_id = $1 AND analysis_config_id = $2', scoreValues,
+    );
+    const widenedSegment = await db.query('SELECT avg_monetary FROM segments WHERE id = $1', [segmentId]);
+    if (widenedScore.rows[0].monetary_value !== supportedAggregate ||
+        widenedSegment.rows[0].avg_monetary !== `-${supportedAggregate}`) {
+      throw new Error('migration 005 lost large signed monetary values on rerun');
+    }
+    console.log('PASS migration 005 rerun preserves widened signed monetary values');
+
+    await assertDatabaseError(
+      () => db.query("INSERT INTO transactions (client_id, transaction_date, amount) VALUES ($1, '2026-01-01', 100000000.00)", [client.rows[0].id]),
+      '22003',
+      'individual transaction monetary precision remains unchanged',
+    );
+    console.log('PASS individual transaction monetary range remains unchanged');
+
     await assertDatabaseError(
       () => db.query("INSERT INTO transactions (client_id, transaction_date, amount, items_count) VALUES ($1, '2026-01-01', 10.00, 0)", [client.rows[0].id]),
       '23514',
@@ -165,6 +238,58 @@ async function main() {
       'RFM score foreign key enforcement',
     );
     console.log('PASS migration constraints reject invalid rows');
+
+    const migration006 = await readFile(path.join(databaseDir, 'migrations/006_analysis_snapshots.sql'), 'utf8');
+    await db.query(migration006);
+    await db.query(migration006);
+    const legacy = await db.query(
+      'SELECT snapshot_status, snapshot_captured_at FROM analysis_configs WHERE id=$1',
+      [configRow.rows[0].id],
+    );
+    if (legacy.rows[0].snapshot_status !== 'legacy' || legacy.rows[0].snapshot_captured_at !== null) {
+      throw new Error('006 inferred a snapshot for a pre-existing analysis');
+    }
+    console.log('PASS 006 rerun preserves legacy status without backfill');
+    const migration007 = await readFile(path.join(databaseDir, 'migrations/007_audit_events.sql'), 'utf8');
+    await db.query(migration007);
+    await db.query(migration007);
+    const runtimeRole = qaDatabase + '_runtime';
+    const maintenanceRole = qaDatabase + '_maintenance';
+    await db.query('BEGIN');
+    try {
+      // Roles and grants exist only in this test transaction and are rolled back.
+      await db.query(`
+        CREATE ROLE "${runtimeRole}" NOLOGIN;
+        CREATE ROLE "${maintenanceRole}" NOLOGIN;
+        GRANT SELECT, INSERT ON public.audit_events TO "${runtimeRole}";
+        GRANT USAGE ON SEQUENCE public.audit_events_id_seq TO "${runtimeRole}";
+        GRANT EXECUTE ON FUNCTION public.purge_expired_audit_events(integer) TO "${maintenanceRole}";
+        INSERT INTO audit_events (occurred_at,event_type,outcome)
+          VALUES (now() - interval '181 days','APP_STARTED','success');
+        SET LOCAL ROLE "${runtimeRole}";
+        INSERT INTO audit_events (event_type,outcome) VALUES ('APP_STARTED','success');
+      `);
+      async function expectDenied(sql) {
+        await db.query('SAVEPOINT qa_denied');
+        try {
+          await assertDatabaseError(() => db.query(sql), '42501', 'audit privilege restriction');
+        } finally {
+          await db.query('ROLLBACK TO SAVEPOINT qa_denied');
+          await db.query('RELEASE SAVEPOINT qa_denied');
+        }
+      }
+      await expectDenied("UPDATE audit_events SET outcome='failure'");
+      await expectDenied('DELETE FROM audit_events');
+      await expectDenied('TRUNCATE audit_events');
+      await expectDenied('SELECT public.purge_expired_audit_events(1)');
+      await db.query(`SET LOCAL ROLE "${maintenanceRole}"`);
+      await expectDenied('DELETE FROM audit_events');
+      const purge = await db.query('SELECT public.purge_expired_audit_events(1) AS removed');
+      if (purge.rows[0].removed !== 1) throw new Error('maintenance role could not remove expired audit row');
+      console.log('PASS audit runtime is append-only and maintenance can only run the bounded purge');
+    } finally {
+      await db.query('ROLLBACK');
+    }
   } finally {
     await db.end();
   }
