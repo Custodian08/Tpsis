@@ -15,12 +15,14 @@ import {
   Bar,
   BarChart,
   CartesianGrid,
+  Cell,
   ResponsiveContainer,
   Tooltip,
   XAxis,
   YAxis,
 } from 'recharts';
 import AnalysisHistoryPicker from '../components/AnalysisHistoryPicker';
+import { segmentColor } from '../utils/segmentColor';
 import { useAnalysisResults } from '../hooks/useAnalysisResults';
 import { AnalysisClientFilters, AnalysisHistoryItem, AnalysisSegmentSummary } from '../types';
 
@@ -167,7 +169,9 @@ export default function VisualizationPage() {
                           <XAxis type="number" allowDecimals={false} />
                           <YAxis type="category" dataKey="rfmPattern" width={52} tick={{ fontSize: 13 }} />
                           <Tooltip labelFormatter={pattern => `${pattern} · ${chartLabel(String(pattern))}`} formatter={(value, name) => [value, name === 'clientCount' ? 'Клиенты' : name]} />
-                          <Bar dataKey="clientCount" name="Клиенты" fill="#6366f1" cursor="pointer" onClick={entry => openSegment(entry.rfmPattern)} />
+                          <Bar dataKey="clientCount" name="Клиенты" cursor="pointer" radius={[0, 4, 4, 0]} onClick={entry => openSegment(entry.rfmPattern)}>
+                            {topByClients.map(segment => <Cell key={segment.rfmPattern} fill={segmentColor(segment.rfmPattern)} />)}
+                          </Bar>
                         </BarChart>
                       </ResponsiveContainer>
                     </Box>
@@ -184,7 +188,9 @@ export default function VisualizationPage() {
                           <XAxis type="number" unit="%" />
                           <YAxis type="category" dataKey="rfmPattern" width={52} tick={{ fontSize: 13 }} />
                           <Tooltip labelFormatter={pattern => `${pattern} · ${chartLabel(String(pattern))}`} formatter={value => [`${value}%`, 'Денежный вклад']} />
-                          <Bar dataKey="monetaryShare" name="Доля Monetary" fill="#ec4899" cursor="pointer" onClick={entry => openSegment(entry.rfmPattern)} />
+                          <Bar dataKey="monetaryShare" name="Доля Monetary" cursor="pointer" radius={[0, 4, 4, 0]} onClick={entry => openSegment(entry.rfmPattern)}>
+                            {topByMonetary.map(segment => <Cell key={segment.rfmPattern} fill={segmentColor(segment.rfmPattern)} />)}
+                          </Bar>
                         </BarChart>
                       </ResponsiveContainer>
                     </Box>

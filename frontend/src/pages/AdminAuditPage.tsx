@@ -1,5 +1,6 @@
-import { FormEvent, useEffect, useState } from 'react';
-import { Alert, Box, Button, LinearProgress, MenuItem, Paper, Stack, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Typography } from '@mui/material';
+import { FormEvent, Fragment, useEffect, useState } from 'react';
+import { Alert, Box, Button, Chip, IconButton, LinearProgress, MenuItem, Paper, Stack, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Typography } from '@mui/material';
+import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 import api from '../services/api';
 import { getApiErrorMessage } from '../utils/apiErrorMessage';
 
@@ -40,6 +41,7 @@ export default function AdminAuditPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [filterError, setFilterError] = useState('');
+  const [openEventId, setOpenEventId] = useState<string | null>(null);
   const [revision, setRevision] = useState(0);
   const cursor = cursors[cursors.length - 1];
 
@@ -48,6 +50,7 @@ export default function AdminAuditPage() {
     setLoading(true);
     setError('');
     setPage(null);
+    setOpenEventId(null);
     api.get<AuditPage>('/users/admin/audit-events', {
       params: { ...query, cursor: cursor ?? undefined, pageSize: 50 },
       signal: controller.signal,
@@ -80,9 +83,10 @@ export default function AdminAuditPage() {
 
   return (
     <Box>
-      <Typography variant="h4" gutterBottom>Журнал действий</Typography>
-      <Paper component="form" onSubmit={applyFilters} sx={{ p: 2, mb: 2 }}>
-        <Stack direction="row" useFlexGap flexWrap="wrap" spacing={2} alignItems="center">
+      <Typography variant="h4" component="h1" gutterBottom>Журнал действий</Typography>
+      <Paper component="form" variant="outlined" onSubmit={applyFilters} sx={{ p: 2, mb: 2 }}>
+        <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, minmax(0, 1fr))', lg: 'repeat(3, minmax(0, 1fr))' }, gap: 1.5 }}>
+
           <TextField size="small" type="datetime-local" label="От (местное время)" InputLabelProps={{ shrink: true }}
             value={filters.from} onChange={event => update('from', event.target.value)} />
           <TextField size="small" type="datetime-local" label="До (местное время)" InputLabelProps={{ shrink: true }}
@@ -98,6 +102,8 @@ export default function AdminAuditPage() {
             value={filters.actorId} onChange={event => update('actorId', event.target.value)} />
           <TextField size="small" label="ID запроса" value={filters.requestId}
             onChange={event => update('requestId', event.target.value)} />
+        </Box>
+        <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap sx={{ mt: 2 }}>
           <Button type="submit" variant="contained">Применить фильтры</Button>
           <Button onClick={() => {
             setFilters(emptyFilters);
@@ -112,28 +118,49 @@ export default function AdminAuditPage() {
       {loading && <LinearProgress aria-label="Загрузка журнала" />}
       {page && !page.items.length && <Alert severity="info">Событий по заданным фильтрам нет.</Alert>}
       {page && page.items.length > 0 && (
-        <TableContainer component={Paper}>
-          <Table size="small" aria-label="События журнала действий">
+        <TableContainer component={Paper} variant="outlined">
+          <Table size="small" aria-label="События журнала действий" sx={{ minWidth: 560 }}>
             <TableHead><TableRow>
               <TableCell>Время (UTC)</TableCell>
               <TableCell>Событие</TableCell>
               <TableCell>Результат</TableCell>
               <TableCell>Пользователь</TableCell>
-              <TableCell>Объект</TableCell>
-              <TableCell>Причина</TableCell>
-              <TableCell>ID запроса</TableCell>
+              <TableCell align="right">Детали</TableCell>
             </TableRow></TableHead>
-            <TableBody>{page.items.map(item => (
-              <TableRow key={item.id}>
-                <TableCell>{dateFormat.format(new Date(item.occurredAt))}</TableCell>
-                <TableCell>{item.eventType}</TableCell>
-                <TableCell>{outcomes[item.outcome] || item.outcome}</TableCell>
-                <TableCell>{item.actorUserId ?? '—'}</TableCell>
-                <TableCell>{[item.subjectKind, item.subjectId].filter(Boolean).join(' · ') || '—'}</TableCell>
-                <TableCell>{item.reasonCode ?? '—'}</TableCell>
-                <TableCell>{item.requestId ?? '—'}</TableCell>
-              </TableRow>
-            ))}</TableBody>
+            <TableBody>{page.items.map(item => {
+              const open = openEventId === item.id;
+              const detailsId = `audit-event-${item.id}`;
+              return (
+                <Fragment key={item.id}>
+                  <TableRow hover>
+                    <TableCell sx={{ whiteSpace: 'nowrap' }}>{dateFormat.format(new Date(item.occurredAt))}</TableCell>
+                    <TableCell sx={{ fontFamily: 'monospace' }}>{item.eventType}</TableCell>
+                    <TableCell><Chip size="small" variant="outlined" label={outcomes[item.outcome] || item.outcome}
+                      color={item.outcome === 'success' ? 'success' : item.outcome === 'failure' ? 'error' : 'warning'} /></TableCell>
+                    <TableCell>{item.actorUserId ?? '—'}</TableCell>
+                    <TableCell align="right">
+                      <IconButton size="small" aria-label={open ? 'Скрыть детали события' : 'Показать детали события'}
+                        aria-expanded={open} aria-controls={open ? detailsId : undefined}
+                        onClick={() => setOpenEventId(open ? null : item.id)}>
+                        <ExpandMoreIcon sx={{ transform: open ? 'rotate(180deg)' : 'none' }} />
+                      </IconButton>
+                    </TableCell>
+                  </TableRow>
+                  {open && (
+                    <TableRow id={detailsId}>
+                      <TableCell colSpan={5} sx={{ bgcolor: 'action.hover' }}>
+                        <Box component="dl" sx={{ display: 'grid', gridTemplateColumns: 'max-content minmax(0, 1fr)', columnGap: 2, rowGap: 0.5, my: 1, '& dd': { m: 0, overflowWrap: 'anywhere' }, '& dt': { color: 'text.secondary' } }}>
+                          <dt>ID события</dt><dd>{item.id}</dd>
+                          <dt>Объект</dt><dd>{[item.subjectKind, item.subjectId].filter(Boolean).join(' · ') || '—'}</dd>
+                          <dt>Причина</dt><dd>{item.reasonCode ?? '—'}</dd>
+                          <dt>ID запроса</dt><dd>{item.requestId ?? '—'}</dd>
+                        </Box>
+                      </TableCell>
+                    </TableRow>
+                  )}
+                </Fragment>
+              );
+            })}</TableBody>
           </Table>
         </TableContainer>
       )}

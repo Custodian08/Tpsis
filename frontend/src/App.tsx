@@ -21,7 +21,7 @@ const AdminAuditPage = lazy(() => import('./pages/AdminAuditPage'));
 const theme = createTheme({
   palette: {
     primary: {
-      main: '#0f766e',
+      main: '#087f75',
       light: '#ccfbf1',
       dark: '#115e59',
       contrastText: '#ffffff',
@@ -32,12 +32,13 @@ const theme = createTheme({
       dark: '#334155',
       contrastText: '#ffffff',
     },
+    divider: '#e0e6ea',
     background: {
-      default: '#f4f7fa',
+      default: '#f4f6f8',
       paper: '#ffffff',
     },
     text: {
-      primary: '#172b4d',
+      primary: '#18212e',
       secondary: '#64748b',
     },
     success: {
@@ -116,7 +117,7 @@ const theme = createTheme({
       styleOverrides: {
         root: {
           '& .MuiOutlinedInput-root': {
-            borderRadius: 10,
+            borderRadius: 9,
           },
         },
       },

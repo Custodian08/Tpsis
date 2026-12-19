@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import {
   AppBar,
   Box,
-  CssBaseline,
+  Divider,
   Drawer,
   IconButton,
   List,
@@ -29,10 +29,10 @@ import {
   History as HistoryIcon,
   AdminPanelSettings as AdminPanelSettingsIcon,
 } from '@mui/icons-material';
-import { useNavigate, useLocation, Outlet } from 'react-router-dom';
+import { Link, useNavigate, useLocation, Outlet } from 'react-router-dom';
 import { useAuthStore } from '../store/authStore';
 
-const drawerWidth = 260;
+const drawerWidth = 244;
 
 const menuItems = [
   { text: 'Дашборд', icon: <DashboardIcon />, path: '/dashboard' },
@@ -78,28 +78,26 @@ export default function Layout() {
 
   const drawer = (
     <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'stretch', justifyContent: 'flex-start', minHeight: '100%' }}>
-      <Toolbar sx={{ minHeight: '104px !important', px: 2.5, py: 1.5, alignItems: 'flex-start', justifyContent: 'center', flexDirection: 'column', gap: 1, bgcolor: '#14243a', color: 'white' }}>
+      <Toolbar sx={{ minHeight: '76px !important', px: 2.5, py: 1.5, bgcolor: '#18212e', color: 'white' }}>
         <Box sx={{ display: 'flex', alignItems: 'center', flexGrow: 1, gap: 1.25 }}>
-          <Box sx={{ width: 38, height: 38, display: 'grid', placeItems: 'center', borderRadius: 2.5, bgcolor: '#0f766e', color: 'white' }}>
-            <TrendingUpIcon />
+          <Box sx={{ width: 36, height: 36, display: 'grid', placeItems: 'center', borderRadius: 2, bgcolor: 'primary.main', color: 'white' }}>
+            <TrendingUpIcon fontSize="small" />
           </Box>
-          <Box>
-            <Typography variant="subtitle1" noWrap component="div" sx={{ fontWeight: 750, letterSpacing: '-0.02em', lineHeight: 1.15 }}>RFM Studio</Typography>
-            <Typography variant="caption" sx={{ color: '#a8b6c8', letterSpacing: '0.04em' }}>АНАЛИТИКА КЛИЕНТОВ</Typography>
-          </Box>
+          <Typography variant="subtitle1" noWrap component="div" sx={{ fontWeight: 750, letterSpacing: '-0.02em', lineHeight: 1.15 }}>RFM Studio</Typography>
         </Box>
-        <Typography variant="overline" sx={{ color: '#8292a8', fontWeight: 700, letterSpacing: '0.1em', lineHeight: 1 }}>РАБОЧЕЕ ПРОСТРАНСТВО</Typography>
       </Toolbar>
-      <Box sx={{ height: 1, bgcolor: 'rgba(255,255,255,0.08)' }} />
-      <List sx={{ px: 1.5, pt: 0.5 }}>
+      <Box sx={{ height: '1px', flexShrink: 0, bgcolor: 'rgba(255,255,255,0.08)' }} />
+      <List sx={{ px: 1.5, pt: 1.5 }}>
         {visibleMenuItems.map((item) => (
-          <ListItem key={item.text} disablePadding sx={{ mb: 0.5 }}>
+          <React.Fragment key={item.path}>
+          {item.path === '/admin/users' && <Divider component="li" sx={{ my: 1.5, borderColor: 'rgba(255,255,255,0.10)' }} />}
+          <ListItem disablePadding sx={{ mb: 0.5 }}>
             <ListItemButton
+              component={Link}
+              to={item.path}
+              aria-current={isMenuItemSelected(item.path) ? 'page' : undefined}
               selected={isMenuItemSelected(item.path)}
-              onClick={() => {
-                navigate(item.path);
-                setMobileOpen(false);
-              }}
+              onClick={() => setMobileOpen(false)}
               sx={{
                 borderRadius: 2.5,
                 py: 1.15,
@@ -137,6 +135,7 @@ export default function Layout() {
               />
             </ListItemButton>
           </ListItem>
+          </React.Fragment>
         ))}
       </List>
     </Box>
@@ -144,7 +143,7 @@ export default function Layout() {
 
   return (
     <Box sx={{ display: 'flex' }}>
-      <CssBaseline />
+
       <AppBar
         position="fixed"
         elevation={0}
@@ -177,7 +176,7 @@ export default function Layout() {
             </Typography>
             <IconButton
               size="large"
-              aria-label="account of current user"
+              aria-label="Меню профиля"
               aria-controls="menu-appbar"
               aria-haspopup="true"
               onClick={handleMenuClick}
@@ -246,7 +245,7 @@ export default function Layout() {
               justifyContent: 'flex-start',
               alignItems: 'stretch',
               borderRight: '1px solid rgba(255,255,255,0.06)',
-              backgroundColor: '#14243a',
+              backgroundColor: '#18212e',
             },
           }}
         >
@@ -264,7 +263,7 @@ export default function Layout() {
               justifyContent: 'flex-start',
               alignItems: 'stretch',
               borderRight: '1px solid rgba(255,255,255,0.06)',
-              backgroundColor: '#14243a',
+              backgroundColor: '#18212e',
             },
           }}
           open
@@ -276,12 +275,12 @@ export default function Layout() {
         component="main"
         sx={{
           flexGrow: 1,
-          p: { xs: 2, sm: 3 },
+          p: { xs: 2, sm: 3, lg: 4 },
           width: { sm: `calc(100% - ${drawerWidth}px)` },
           mt: 8,
           bgcolor: 'background.default',
-          backgroundImage: 'radial-gradient(ellipse at 80% 0%, rgba(20, 184, 166, 0.045), transparent 38%)',
-          minHeight: '100vh',
+
+          minHeight: 'calc(100vh - 64px)',
         }}
       >
         <Outlet />

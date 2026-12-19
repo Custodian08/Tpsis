@@ -3,6 +3,7 @@ import {
   Alert,
   Box,
   Button,
+  Chip,
   CircularProgress,
   Paper,
   Table,
@@ -18,6 +19,7 @@ import {
 import { rfmService } from '../services/rfm.service';
 import { Segment } from '../types';
 import { getApiErrorMessage } from '../utils/apiErrorMessage';
+import { segmentColor } from '../utils/segmentColor';
 
 type SortField = 'segmentName' | 'clientCount' | 'avgMonetary';
 
@@ -101,7 +103,8 @@ export default function SegmentsPage() {
                   {pageRows.map(segment => (
                     <TableRow key={segment.id} hover>
                       <TableCell sx={{ minWidth: 210, whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{segment.segmentName}</TableCell>
-                      <TableCell>{segment.rfmPattern}</TableCell>
+                      <TableCell><Chip size="small" variant="outlined" label={segment.rfmPattern}
+                        icon={<Box component="span" sx={{ width: 8, height: 8, borderRadius: '50%', bgcolor: segmentColor(segment.rfmPattern) }} />} /></TableCell>
                       <TableCell align="right">{segment.clientCount.toLocaleString('ru-RU')}</TableCell>
                       <TableCell align="right">{new Intl.NumberFormat('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(segment.avgMonetary)}</TableCell>
                       <TableCell sx={{ minWidth: 260, whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{segment.description || 'Описание пока не сформировано'}</TableCell>
