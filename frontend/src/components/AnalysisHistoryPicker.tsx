@@ -10,6 +10,8 @@ const MAX_HISTORY_PAGE = 100;
 
 interface AnalysisHistoryPickerProps {
   labelId: string;
+  label?: string;
+  selectNewest?: boolean;
   selected: AnalysisHistoryItem | null;
   onSelect: (item: AnalysisHistoryItem) => void;
   disabled?: boolean;
@@ -19,7 +21,7 @@ interface AnalysisHistoryPickerProps {
  * Keep the selected run while browsing history. Each request loads at most one
  * page; incomplete runs do not prevent reaching completed runs on older pages.
  */
-export default function AnalysisHistoryPicker({ labelId, selected, onSelect, disabled = false }: AnalysisHistoryPickerProps) {
+export default function AnalysisHistoryPicker({ labelId, label = 'Запуск анализа', selectNewest = true, selected, onSelect, disabled = false }: AnalysisHistoryPickerProps) {
   const [page, setPage] = useState(1);
   const [revision, setRevision] = useState(0);
   const [response, setResponse] = useState<{ page: number; revision: number; data: AnalysisHistoryPage } | null>(null);
@@ -43,11 +45,11 @@ export default function AnalysisHistoryPicker({ labelId, selected, onSelect, dis
 
   // Default to the newest completed run on the first successful page visited.
   useEffect(() => {
-    if (!selected && current) {
+    if (selectNewest && !selected && current) {
       const first = current.items.find(item => item.status === 'completed');
       if (first) onSelect(first);
     }
-  }, [current, selected, onSelect]);
+  }, [current, selected, onSelect, selectNewest]);
 
   const options = selected && !completed.some(item => item.id === selected.id) ? [selected, ...completed] : completed;
   const totalPages = Math.max(1, current?.totalPages ?? response?.data.totalPages ?? 1);
@@ -60,8 +62,8 @@ export default function AnalysisHistoryPicker({ labelId, selected, onSelect, dis
   return (
     <Box>
       <FormControl fullWidth disabled={disabled || loading || Boolean(error) || options.length === 0}>
-        <InputLabel id={labelId}>Запуск анализа</InputLabel>
-        <Select labelId={labelId} label="Запуск анализа" value={selected ? String(selected.id) : ''}
+        <InputLabel id={labelId}>{label}</InputLabel>
+        <Select labelId={labelId} label={label} value={selected ? String(selected.id) : ''}
           onChange={event => {
             const item = options.find(option => String(option.id) === event.target.value);
             if (item) onSelect(item);

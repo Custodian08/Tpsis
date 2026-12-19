@@ -474,6 +474,67 @@ async function main() {
     const nextAuditPage = await nextAuditResponse.json();
     check(nextAuditResponse.status === 200 && nextAuditPage.items.length === 1 &&
       nextAuditPage.items[0].id !== auditPage.items[0].id, 'audit cursor lists the remaining event without duplicates');
+
+    const makeComparisonRun = async (date, quartilesCount, rows) => {
+      const file = new FormData();
+      file.append('file', new Blob(['client_id,transaction_date,amount,full_name\n' +
+        rows.map(([client, amount]) => [client, date, amount, client].join(',')).join('\n')]), 'comparison.csv');
+      const importedComparison = await request(baseUrl, '/api/data/import/csv', { method: 'POST', cookie: cookie1, body: file });
+      assert.equal(importedComparison.status, 201);
+      const analyzed = await request(baseUrl, '/api/rfm/analyze', {
+        method: 'POST', cookie: cookie1, headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ startDate: date, endDate: date, quartilesCount }),
+      });
+      assert.equal(analyzed.status, 201);
+      return (await analyzed.json()).analysisConfigId;
+    };
+    const common = [['Compare One', '10.00'], ['Compare Two', '10.00']];
+    const from = await makeComparisonRun('2026-07-01', 3, [...common, ['Compare Removed', '100.00']]);
+    const to = await makeComparisonRun('2026-07-02', 5, [...common, ['Compare Added', '2.00']]);
+    await db.query("UPDATE clients SET full_name='Modified live profile' WHERE client_external_id='Compare One'");
+    const pair = new URLSearchParams({ fromId: String(from), toId: String(to) });
+    const comparePath = '/api/rfm/compare?' + pair;
+    const comparisonResponse = await request(baseUrl, comparePath, { cookie: cookie1 });
+    await expectStatus(comparisonResponse, 200, 'owner can compare two saved analyses');
+    const comparison = await comparisonResponse.json();
+    check(comparison.quartilesDiffer && comparison.from.quartilesCount === 3 && comparison.to.quartilesCount === 5,
+      'comparison indicates incompatible quantile counts');
+    const moved = comparison.transitions.find((item) => item.count === 2);
+    check(moved && moved.fromPattern !== moved.toPattern && moved.fromName && moved.toName &&
+      comparison.transitions.some((item) => item.fromPattern === null && item.count === 1) &&
+      comparison.transitions.some((item) => item.toPattern === null && item.count === 1),
+    'comparison separates moved, added and removed customers');
+    const transition = new URLSearchParams(pair);
+    transition.set('fromPattern', moved.fromPattern);
+    transition.set('toPattern', moved.toPattern);
+    const clientsPath = '/api/rfm/compare/clients?' + transition;
+    const comparedResponse = await request(baseUrl, clientsPath, { cookie: cookie1 });
+    await expectStatus(comparedResponse, 200, 'owner can read customers for the selected transition');
+    const compared = await comparedResponse.json();
+    check(compared.total === 2 && compared.items.map((item) => item.fullName).sort().join(',') === 'Compare One,Compare Two',
+      'transition results use captured profiles despite later profile changes');
+    const comparedAudit = await db.query(
+      "SELECT 1 FROM audit_events WHERE request_id=$1 AND event_type='RFM_RESULT_READ' AND outcome='success'",
+      [comparedResponse.headers.get('x-request-id')],
+    );
+    check(comparedAudit.rowCount === 1, 'comparison customer disclosure is audited');
+    const added = comparison.transitions.find((item) => item.fromPattern === null);
+    const addedQuery = new URLSearchParams(pair);
+    addedQuery.set('toPattern', added.toPattern);
+    const addedResponse = await request(baseUrl, '/api/rfm/compare/clients?' + addedQuery, { cookie: cookie1 });
+    const addedClients = await addedResponse.json();
+    check(addedResponse.status === 200 && addedClients.total === 1 && addedClients.items[0].fullName === 'Compare Added',
+      'the added transition returns only newly included customers');
+    const sameScale = await request(baseUrl, '/api/rfm/compare?fromId=' + analysis.analysisConfigId +
+      '&toId=' + fresh.analysisConfigId, { cookie: cookie1 });
+    const sameScaleData = await sameScale.json();
+    check(sameScale.status === 200 && !sameScaleData.quartilesDiffer && sameScaleData.to.snapshotStatus === 'legacy',
+      'saved legacy scores can be compared without a quantile warning when the scales match');
+    await expectStatus(await request(baseUrl, comparePath, { cookie: cookie2 }), 404, 'foreign comparison returns 404');
+    await expectStatus(await request(baseUrl, clientsPath, { cookie: cookie2 }), 404, 'foreign transition detail returns 404');
+    await expectStatus(await request(baseUrl, '/api/rfm/compare?fromId=' + from + '&toId=' + from, { cookie: cookie1 }),
+      400, 'comparison rejects selecting the same analysis twice');
+
     const removal = await request(baseUrl, '/api/users/admin/accounts/' + (await db.query('SELECT id FROM users WHERE email=$1', [email1])).rows[0].id, {
       method: 'DELETE', cookie: adminCookie,
     });

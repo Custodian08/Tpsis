@@ -14,6 +14,7 @@ const VisualizationPage = lazy(() => import('./pages/VisualizationPage'));
 const SegmentsPage = lazy(() => import('./pages/SegmentsPage'));
 const ExportPage = lazy(() => import('./pages/ExportPage'));
 const AnalysisHistoryPage = lazy(() => import('./pages/AnalysisHistoryPage'));
+const AnalysisComparisonPage = lazy(() => import('./pages/AnalysisComparisonPage'));
 const AnalysisResultPage = lazy(() => import('./pages/AnalysisResultPage'));
 const AdminUsersPage = lazy(() => import('./pages/AdminUsersPage'));
 const AdminAuditPage = lazy(() => import('./pages/AdminAuditPage'));
@@ -145,6 +146,7 @@ function App() {
               <Route path="import" element={<ImportPage />} />
               <Route path="rfm-analysis" element={<RfmAnalysisPage />} />
               <Route path="analysis-history" element={<AnalysisHistoryPage />} />
+              <Route path="analysis-history/compare" element={<AnalysisComparisonPage />} />
               <Route path="analyses/:configId" element={<AnalysisResultPage />} />
               <Route path="visualization" element={<VisualizationPage />} />
               <Route path="segments" element={<SegmentsPage />} />

@@ -17,6 +17,11 @@ import { AnalyzeRfmDto } from './dto/analyze-rfm.dto';
 import { AnalysisClientFilterDto, AnalysisHistoryQueryDto } from './dto/analysis-history-query.dto';
 import { auditContext } from '../audit/audit.service';
 import { RfmExportQuery, RfmExportService } from './rfm-export.service';
+import {
+  RfmComparisonClientsQuery,
+  RfmComparisonQuery,
+  RfmComparisonService,
+} from './rfm-comparison.service';
 
 @Controller('rfm')
 @UseGuards(JwtAuthGuard)
@@ -24,7 +29,20 @@ export class RfmController {
   constructor(
     private readonly rfmService: RfmService,
     private readonly exportService: RfmExportService,
+    private readonly comparison: RfmComparisonService,
   ) {}
+
+  @Get('compare')
+  @Header('Cache-Control', 'no-store')
+  compare(@Query() query: RfmComparisonQuery, @Request() request) {
+    return this.comparison.compare(request.user.userId, query);
+  }
+
+  @Get('compare/clients')
+  @Header('Cache-Control', 'no-store')
+  compareClients(@Query() query: RfmComparisonClientsQuery, @Request() request) {
+    return this.comparison.clients(request.user.userId, query);
+  }
 
   @Post('analyze')
   analyze(@Body() analyzeDto: AnalyzeRfmDto, @Request() request) {

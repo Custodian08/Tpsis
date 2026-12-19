@@ -68,7 +68,10 @@ export default function AnalysisHistoryPage() {
 
   return (
     <Box>
-      <Typography variant="h4" gutterBottom>История анализов</Typography>
+      <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 2, alignItems: 'center', justifyContent: 'space-between' }}>
+        <Typography variant="h4" component="h1">История анализов</Typography>
+        <Button variant="outlined" onClick={() => navigate('/analysis-history/compare')}>Сравнить анализы</Button>
+      </Box>
       <Typography variant="body1" color="text.secondary" gutterBottom>
         Сохранённые запуски RFM-анализа. Откройте запуск, чтобы повторно просмотреть сегменты и клиентов.
       </Typography>

@@ -55,7 +55,7 @@ export default function Layout() {
       { text: 'Журнал действий', icon: <HistoryIcon />, path: '/admin/audit' }]
     : menuItems;
   const isMenuItemSelected = (path: string) =>
-    location.pathname === path || (path === '/analysis-history' && location.pathname.startsWith('/analyses/'));
+    location.pathname === path || (path === '/analysis-history' && (location.pathname.startsWith('/analyses/') || location.pathname.startsWith('/analysis-history/')));
   const pageTitle = visibleMenuItems.find(item => isMenuItemSelected(item.path))?.text || 'RFM Analysis';
 
   const handleDrawerToggle = () => {
@@ -275,6 +275,7 @@ export default function Layout() {
         component="main"
         sx={{
           flexGrow: 1,
+          minWidth: 0,
           p: { xs: 2, sm: 3, lg: 4 },
           width: { sm: `calc(100% - ${drawerWidth}px)` },
           mt: 8,

@@ -13,6 +13,7 @@ import { RfmService } from './rfm.service';
 import { RfmController } from './rfm.controller';
 import { IntelligenceService } from './intelligence.service';
 import { RfmExportService } from './rfm-export.service';
+import { RfmComparisonService } from './rfm-comparison.service';
 
 @Module({
   imports: [
@@ -27,7 +28,7 @@ import { RfmExportService } from './rfm-export.service';
     ]),
   ],
   controllers: [RfmController],
-  providers: [RfmService, IntelligenceService, RfmExportService],
+  providers: [RfmService, IntelligenceService, RfmExportService, RfmComparisonService],
   exports: [RfmService],
 })
 export class RfmModule {}

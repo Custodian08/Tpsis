@@ -22,6 +22,8 @@ export function auditRoute(request: AuditRequest) {
     'GET /data/stats': 'DATA_STATS_READ',
     'POST /rfm/analyze': 'RFM_ANALYZE',
     'GET /rfm/analyses': 'RFM_HISTORY_READ',
+    'GET /rfm/compare': 'RFM_RESULT_READ',
+    'GET /rfm/compare/clients': 'RFM_RESULT_READ',
     'GET /rfm/results/:id': 'RFM_RESULT_READ',
     'GET /rfm/results/:id/clients': 'RFM_RESULT_READ',
     'GET /rfm/results/:id/clients/:id': 'RFM_CLIENT_READ',
