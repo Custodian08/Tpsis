@@ -55,7 +55,7 @@ export default function Layout() {
       { text: 'Журнал действий', icon: <HistoryIcon />, path: '/admin/audit' }]
     : menuItems;
   const isMenuItemSelected = (path: string) =>
-    location.pathname === path || (path === '/analysis-history' && (location.pathname.startsWith('/analyses/') || location.pathname.startsWith('/analysis-history/')));
+    location.pathname === path || (path === '/import' && location.pathname.startsWith('/import/')) || (path === '/analysis-history' && (location.pathname.startsWith('/analyses/') || location.pathname.startsWith('/analysis-history/')));
   const pageTitle = visibleMenuItems.find(item => isMenuItemSelected(item.path))?.text || 'RFM Analysis';
 
   const handleDrawerToggle = () => {

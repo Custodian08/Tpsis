@@ -8,6 +8,8 @@ import {
 } from 'typeorm';
 import { Client } from './client.entity';
 
+export type TransactionStatus = 'sale' | 'refund' | 'cancelled';
+
 @Entity('transactions')
 export class Transaction {
   @PrimaryGeneratedColumn()
@@ -27,6 +29,12 @@ export class Transaction {
     select: false,
   })
   externalTransactionId: string | null;
+
+  @Column({ name: 'transaction_status', type: 'varchar', length: 9, nullable: true })
+  transactionStatus: TransactionStatus | null;
+
+  @Column({ name: 'import_batch_id', type: 'integer', nullable: true })
+  importBatchId: number | null;
 
   @Column({ name: 'transaction_date', type: 'date' })
   transactionDate: Date;

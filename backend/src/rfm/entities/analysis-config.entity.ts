@@ -30,6 +30,9 @@ export class AnalysisConfig {
   @Column({ name: 'scoring_method_version', default: 'midpoint-rank-v1' })
   scoringMethodVersion: string;
 
+  @Column({ name: 'transaction_rules_version', type: 'varchar', default: 'legacy-signed-v1' })
+  transactionRulesVersion: string;
+
   @Column({ name: 'r_weights', type: 'json', nullable: true })
   rWeights: number[];
 

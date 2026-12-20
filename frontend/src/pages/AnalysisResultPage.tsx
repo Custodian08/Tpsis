@@ -46,7 +46,9 @@ import {
 } from 'recharts';
 import { AnalysisClientDetail, AnalysisClientFilters, AnalysisInterpretation, FilteredAnalysisResults } from '../types';
 import { rfmService } from '../services/rfm.service';
+import { clientSearchError, MAX_CLIENT_SEARCH_LENGTH, validateClientFilters } from '../utils/clientFilters';
 import { getApiErrorMessage } from '../utils/apiErrorMessage';
+import { transactionRulesDescription, transactionStatusLabels } from '../utils/transactionRules';
 import { segmentColor } from '../utils/segmentColor';
 
 const initialFilters = (): AnalysisClientFilters => ({
@@ -66,13 +68,17 @@ export default function AnalysisResultPage() {
   const { configId: configIdParam } = useParams();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
-  const configId = Number(configIdParam);
+  const configId = /^[1-9]\d{0,9}$/.test(configIdParam ?? '') && Number(configIdParam) <= 2147483647
+    ? Number(configIdParam)
+    : NaN;
   const [data, setData] = useState<FilteredAnalysisResults | null>(null);
   const [interpretation, setInterpretation] = useState<AnalysisInterpretation | null>(null);
   const [filters, setFilters] = useState<AnalysisClientFilters>(() => filtersFromSearch(searchParams));
   const [appliedFilters, setAppliedFilters] = useState<AnalysisClientFilters>(() => filtersFromSearch(searchParams));
   const [page, setPage] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [filterError, setFilterError] = useState('');
+  const invalidSearch = Array.from(filters.search).length > MAX_CLIENT_SEARCH_LENGTH;
   const [error, setError] = useState('');
   const [activeTab, setActiveTab] = useState(searchParams.has('segmentPattern') ? 'clients' : 'overview');
   const [selectedClientId, setSelectedClientId] = useState<number | null>(null);
@@ -130,15 +136,20 @@ export default function AnalysisResultPage() {
   );
 
   const setScoreFilter = (field: keyof AnalysisClientFilters, value: string) => {
+    setFilterError('');
     setFilters(current => ({ ...current, [field]: value === '' ? null : Number(value) }));
   };
 
   const applyFilters = () => {
+    const message = validateClientFilters(filters);
+    setFilterError(message);
+    if (message) return;
     setPage(0);
     setAppliedFilters({ ...filters });
   };
 
   const resetFilters = () => {
+    setFilterError('');
     const cleared = initialFilters();
     setFilters(cleared);
     setAppliedFilters(cleared);
@@ -189,7 +200,10 @@ export default function AnalysisResultPage() {
         К истории анализов
       </Button>
 
-      {error && <Alert severity="error" sx={{ mb: 2 }} action={<Button color="inherit" size="small" onClick={() => window.location.reload()}>Повторить</Button>}>{error}</Alert>}
+      {error && <Alert severity="error" sx={{ mb: 2 }} action={Number.isFinite(configId) ? (
+        <Button color="inherit" size="small" onClick={resetFilters}>Сбросить фильтры и повторить</Button>
+      ) : undefined}>{error}</Alert>}
+      {filterError && filterError !== clientSearchError && <Alert severity="warning" sx={{ mb: 2 }}>{filterError}</Alert>}
       {loading && !data ? (
         <Box sx={{ display: 'flex', justifyContent: 'center', p: 6 }}><CircularProgress /></Box>
       ) : data ? (
@@ -208,7 +222,7 @@ export default function AnalysisResultPage() {
                 </MuiTooltip>
               </Stack>
               <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>
-                Дата отсчёта Recency: {data.analysisConfig.referenceDate || '—'} · метод: {data.analysisConfig.scoringMethodVersion}
+                Дата отсчёта Recency: {data.analysisConfig.referenceDate || '—'} · метод: {data.analysisConfig.scoringMethodVersion} · правила транзакций: {data.analysisConfig.transactionRulesVersion || 'legacy-signed-v1'}
               </Typography>
             </Box>
             <Tabs value={activeTab} onChange={(_, value: string) => setActiveTab(value)}
@@ -223,6 +237,11 @@ export default function AnalysisResultPage() {
             Доступны сохранённые оценки. Исходные профили и покупки для этого запуска не сохранены.
           </Alert>}
           {activeTab === 'overview' && <Box role="tabpanel" id="analysis-panel-overview" aria-labelledby="analysis-tab-overview">
+            <Alert severity="info" sx={{ mb: 2 }}>
+              {data.analysisConfig.transactionRulesVersion === 'transaction-status-v1'
+                ? transactionRulesDescription + ' Для строк без статуса сохраняются прежние правила учёта.'
+                : 'Сохранённые оценки рассчитаны по прежним правилам учёта транзакций.'}
+            </Alert>
             <Grid container spacing={2} sx={{ mb: 2 }}>
               <Grid item xs={12} md={4}>
                 <Card><CardContent>
@@ -337,7 +356,11 @@ export default function AnalysisResultPage() {
                     fullWidth
                     size="small"
                     label="Поиск по имени, ID или email"
+                    id="analysis-client-search"
                     value={filters.search}
+                    error={invalidSearch}
+                    helperText={invalidSearch ? clientSearchError : undefined}
+                    FormHelperTextProps={{ role: 'alert' }}
                     onChange={event => setFilters(current => ({ ...current, search: event.target.value }))}
                     onKeyDown={event => { if (event.key === 'Enter') applyFilters(); }}
                   />
@@ -484,7 +507,7 @@ export default function AnalysisResultPage() {
                 <Grid item xs={6} md={3}><Typography variant="body2">Транзакций: {clientDetail.rfm.frequencyCount}</Typography></Grid>
                 <Grid item xs={6} md={3}><Typography variant="body2">Monetary: {currency.format(clientDetail.rfm.monetaryValue)}</Typography></Grid>
               </Grid>
-              <Typography variant="subtitle1" sx={{ mt: 2 }}>Покупки в периоде анализа</Typography>
+              <Typography variant="subtitle1" sx={{ mt: 2 }}>Транзакции в расчёте</Typography>
               {clientDetail.transactionSource === 'unavailable' ? (
                 <Alert severity="info" sx={{ mt: 1 }}>Исходный набор транзакций не сохранён.</Alert>
               ) : clientDetail.transactions.length ? (
@@ -495,10 +518,11 @@ export default function AnalysisResultPage() {
                     </Alert>
                   )}
                   <TableContainer component={Paper} variant="outlined" sx={{ mt: 1 }}>
-                    <Table size="small">
+                    <Table size="small" sx={{ minWidth: 540 }}>
                       <TableHead><TableRow>
                         <TableCell>Дата</TableCell><TableCell align="right">Сумма</TableCell>
                         <TableCell align="right">Товаров</TableCell><TableCell>Оплата</TableCell>
+                        <TableCell>Операция</TableCell><TableCell>ID импорта</TableCell>
                       </TableRow></TableHead>
                       <TableBody>{clientDetail.transactions.map(transaction => (
                         <TableRow key={transaction.id}>
@@ -506,6 +530,8 @@ export default function AnalysisResultPage() {
                           <TableCell align="right">{currency.format(transaction.amount)}</TableCell>
                           <TableCell align="right">{transaction.itemsCount}</TableCell>
                           <TableCell>{transaction.paymentMethod || '—'}</TableCell>
+                          <TableCell>{transaction.transactionStatus ? transactionStatusLabels[transaction.transactionStatus] : 'Не указан'}</TableCell>
+                          <TableCell>{transaction.importBatchId ?? '—'}</TableCell>
                         </TableRow>
                       ))}</TableBody>
                     </Table>
@@ -524,10 +550,11 @@ export default function AnalysisResultPage() {
 
 function filtersFromSearch(params: URLSearchParams): AnalysisClientFilters {
   const filters = initialFilters();
-  filters.segmentPattern = params.get('segmentPattern') || '';
+  const pattern = params.get('segmentPattern');
+  filters.segmentPattern = pattern && /^\d{3,6}$/.test(pattern) ? pattern : '';
   for (const key of ['minR', 'maxR', 'minF', 'maxF', 'minM', 'maxM'] as const) {
     const value = params.get(key);
-    if (value !== null && /^\d+$/.test(value)) filters[key] = Number(value);
+    if (value !== null && /^(?:[1-9]|10)$/.test(value)) filters[key] = Number(value);
   }
   return filters;
 }

@@ -1,4 +1,7 @@
 export const RFM_SCORING_METHOD_VERSION = 'midpoint-rank-v1';
+export const LEGACY_RFM_TRANSACTION_RULES_VERSION = 'legacy-signed-v1';
+export const RFM_TRANSACTION_RULES_VERSION = 'transaction-status-v1';
+export type RfmTransactionStatus = 'sale' | 'refund' | 'cancelled';
 
 export type ScoreLevel = 'low' | 'medium' | 'high';
 const DAY_IN_MILLISECONDS = 24 * 60 * 60 * 1000;
@@ -13,6 +16,7 @@ function utcDayTimestamp(value: Date): number {
 export function parseUtcCalendarDate(value: string): Date | null {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
   const [year, month, day] = value.split('-').map(Number);
+  if (year === 0) return null;
   const date = new Date(0);
   date.setUTCFullYear(year, month - 1, day);
   date.setUTCHours(0, 0, 0, 0);
@@ -37,6 +41,7 @@ export interface RfmTransactionInput {
   clientId: number;
   transactionDate: Date | string;
   amount: number | string;
+  transactionStatus?: RfmTransactionStatus | null;
 }
 
 export interface RfmClientMetrics {
@@ -55,38 +60,47 @@ export function calculateClientMetrics(
     {
       frequency: number;
       monetaryCents: number;
-      lastTransactionDate: Date;
+      lastPurchaseDate: Date | null;
     }
   >();
 
   for (const transaction of transactions) {
-    const transactionDate = new Date(transaction.transactionDate);
+    if (transaction.transactionStatus === 'cancelled') continue;
     const client = clients.get(transaction.clientId) || {
       frequency: 0,
       monetaryCents: 0,
-      lastTransactionDate: transactionDate,
+      lastPurchaseDate: null,
     };
-    client.frequency += 1;
     // At most 100,000 transactions of +/-99,999,999.99 are admitted by
     // the service. Their absolute sum in cents is below MAX_SAFE_INTEGER,
     // so sum integer cents (including returns) before converting to BYN.
-    client.monetaryCents += Math.round(Number(transaction.amount) * 100);
-    if (transactionDate > client.lastTransactionDate) {
-      client.lastTransactionDate = transactionDate;
+    const cents = Math.round(Number(transaction.amount) * 100);
+    if (transaction.transactionStatus === 'refund') {
+      client.monetaryCents -= Math.abs(cents);
+    } else {
+      client.frequency += 1;
+      client.monetaryCents += cents;
+      const purchaseDate = new Date(transaction.transactionDate);
+      if (!client.lastPurchaseDate || purchaseDate > client.lastPurchaseDate) {
+        client.lastPurchaseDate = purchaseDate;
+      }
     }
     clients.set(transaction.clientId, client);
   }
 
   const referenceDay = utcDayTimestamp(referenceDate);
 
-  return [...clients.entries()].map(([clientId, metric]) => {
-    const lastTransactionDay = utcDayTimestamp(metric.lastTransactionDate);
-    return {
-      clientId,
-      recency: Math.max(0, Math.floor((referenceDay - lastTransactionDay) / DAY_IN_MILLISECONDS)),
-      frequency: metric.frequency,
-      monetary: metric.monetaryCents / 100,
-    };
+  return [...clients.entries()].flatMap(([clientId, metric]) => {
+    if (!metric.lastPurchaseDate) return [];
+    const lastTransactionDay = utcDayTimestamp(metric.lastPurchaseDate);
+    return [
+      {
+        clientId,
+        recency: Math.max(0, Math.floor((referenceDay - lastTransactionDay) / DAY_IN_MILLISECONDS)),
+        frequency: metric.frequency,
+        monetary: metric.monetaryCents / 100,
+      },
+    ];
   });
 }
 

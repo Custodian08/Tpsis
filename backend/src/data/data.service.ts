@@ -1,7 +1,15 @@
-import { BadRequestException, ConflictException, Injectable } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  HttpException,
+  Injectable,
+  Logger,
+} from '@nestjs/common';
 import { DataSource, EntityManager, In } from 'typeorm';
 import { Client } from './entities/client.entity';
-import { Transaction } from './entities/transaction.entity';
+import { Transaction, TransactionStatus } from './entities/transaction.entity';
+import { ImportBatch, ImportFormat } from './entities/import-batch.entity';
+import { ImportHistoryQueryDto } from './dto/import-history-query.dto';
 import * as csv from 'csv-parser';
 import * as XLSX from 'xlsx';
 import { Readable } from 'stream';
@@ -24,6 +32,7 @@ interface ImportClientData {
 
 interface ImportTransactionData {
   transactionId: string | null;
+  transactionStatus: TransactionStatus | null;
   clientExternalId: string;
   transactionDate: string;
   amount: number;
@@ -35,21 +44,23 @@ type ImportRowStatus = 'new' | 'duplicate' | 'conflict';
 
 @Injectable()
 export class DataService {
+  private readonly logger = new Logger(DataService.name);
   constructor(
     private readonly dataSource: DataSource,
     private readonly audit?: AuditService,
   ) {}
 
   async importFromCSV(file: Express.Multer.File, userId: number, context?: AuditContext) {
-    this.validateFile(file, ['.csv']);
-    const results = await this.parseCSV(file);
-    return this.processImportData(results, userId, true, false, { context, format: 'csv' });
+    return this.runImport(userId, 'csv', context, async () => {
+      this.validateFile(file, ['.csv']);
+      return { rows: await this.parseCSV(file), date1904: false };
+    });
   }
 
   async previewFromCSV(file: Express.Multer.File, userId: number) {
     this.validateFile(file, ['.csv']);
     const results = await this.parseCSV(file);
-    return this.processImportData(results, userId, false);
+    return this.processImportData(results, userId);
   }
 
   private parseCSV(file: Express.Multer.File): Promise<Record<string, unknown>[]> {
@@ -129,18 +140,52 @@ export class DataService {
   }
 
   async importFromExcel(file: Express.Multer.File, userId: number, context?: AuditContext) {
-    this.validateFile(file, ['.xlsx', '.xls']);
-    const { rows, date1904 } = this.readExcel(file);
-    return this.processImportData(rows, userId, true, date1904, {
-      context,
-      format: file.originalname.toLowerCase().endsWith('.xlsx') ? 'xlsx' : 'xls',
+    const format = file.originalname.toLowerCase().endsWith('.xls') ? 'xls' : 'xlsx';
+    return this.runImport(userId, format, context, async () => {
+      this.validateFile(file, ['.xlsx', '.xls']);
+      return this.readExcel(file);
     });
+  }
+
+  private async runImport(
+    userId: number,
+    format: ImportFormat,
+    context: AuditContext | undefined,
+    load: () => Promise<{ rows: Record<string, unknown>[]; date1904: boolean }>,
+  ) {
+    let rowsInFile: number | null = null;
+    try {
+      const { rows, date1904 } = await load();
+      rowsInFile = rows.length;
+      return await this.processImportData(rows, userId, date1904, { context, format });
+    } catch (error) {
+      const response = error instanceof ConflictException ? error.getResponse() : null;
+      const counts =
+        typeof response === 'object' && response !== null
+          ? (response as { duplicateRows?: number; conflictRows?: number })
+          : {};
+      try {
+        await this.dataSource.getRepository(ImportBatch).insert({
+          ownerUserId: userId,
+          format,
+          status:
+            error instanceof HttpException && error.getStatus() < 500 ? 'rejected' : 'failure',
+          rowsInFile,
+          transactionsImported: 0,
+          duplicateRows: counts.duplicateRows ?? 0,
+          conflictRows: counts.conflictRows ?? 0,
+        });
+      } catch {
+        this.logger.warn('Не удалось записать неуспешную попытку импорта в историю.');
+      }
+      throw error;
+    }
   }
 
   async previewFromExcel(file: Express.Multer.File, userId: number) {
     this.validateFile(file, ['.xlsx', '.xls']);
     const { rows, date1904 } = this.readExcel(file);
-    return this.processImportData(rows, userId, false, date1904);
+    return this.processImportData(rows, userId, date1904);
   }
 
   private readExcel(file: Express.Multer.File) {
@@ -187,9 +232,8 @@ export class DataService {
   private async processImportData(
     data: Record<string, unknown>[],
     userId: number,
-    persist = true,
     date1904 = false,
-    audit?: { context?: AuditContext; format: string },
+    commit?: { context?: AuditContext; format: ImportFormat },
   ) {
     if (data.length === 0) {
       throw new BadRequestException('Файл не содержит строк с данными');
@@ -223,6 +267,19 @@ export class DataService {
       const amountValue = this.firstValue(row, ['amount', 'sum']);
       const transactionDate = this.parseDate(dateValue, date1904);
       const amount = this.parseAmount(amountValue);
+      const status = this.validatedString(
+        this.firstValue(row, ['transaction_status', 'transactionStatus', 'status']),
+        'transaction_status',
+        9,
+        rowErrors,
+      )?.toLowerCase();
+      const transactionStatus =
+        status === 'sale' || status === 'refund' || status === 'cancelled' ? status : null;
+      if (status && !transactionStatus)
+        rowErrors.push('transaction_status: укажите sale, refund или cancelled');
+      if (transactionStatus === 'sale' && amount !== null && amount < 0) {
+        rowErrors.push('сумма покупки со статусом sale не может быть отрицательной');
+      }
       const itemsCountValue = this.firstValue(row, ['items_count', 'itemsCount']);
       const itemsCount =
         itemsCountValue == null || itemsCountValue === ''
@@ -288,9 +345,10 @@ export class DataService {
 
       transactions.push({
         transactionId,
+        transactionStatus,
         clientExternalId,
         transactionDate,
-        amount,
+        amount: transactionStatus === 'refund' && amount !== 0 ? -Math.abs(amount) : amount,
         itemsCount,
         paymentMethod,
       });
@@ -305,7 +363,7 @@ export class DataService {
       });
     }
 
-    if (!persist) {
+    if (!commit) {
       const { rows, counts } = await this.classifyImport(
         transactions,
         userId,
@@ -330,6 +388,7 @@ export class DataService {
         dateTo: dates[dates.length - 1],
         sampleRows: sample.map((row) => ({
           transactionId: row.transactionId,
+          transactionStatus: row.transactionStatus,
           status: row.status,
           clientExternalId: row.clientExternalId,
           fullName: clientsByExternalId.get(row.clientExternalId)?.fullName || '',
@@ -358,6 +417,15 @@ export class DataService {
         });
       }
       const newRows = rows.filter((row) => row.status === 'new');
+      const batch = await manager.getRepository(ImportBatch).save({
+        ownerUserId: userId,
+        format: commit.format,
+        status: 'success',
+        rowsInFile: data.length,
+        transactionsImported: newRows.length,
+        duplicateRows: counts.duplicateRows,
+        conflictRows: counts.conflictRows,
+      });
       const clientsRepository = manager.getRepository(Client);
       const transactionsRepository = manager.getRepository(Transaction);
       const externalIds = [...new Set(newRows.map((row) => row.clientExternalId))].sort();
@@ -412,6 +480,10 @@ export class DataService {
       const transactionEntities = newRows.map((transaction) =>
         transactionsRepository.create({
           clientId: clientIdMap.get(transaction.clientExternalId)!,
+          importBatchId: batch.id,
+          ...(transaction.transactionStatus
+            ? { transactionStatus: transaction.transactionStatus }
+            : {}),
           ...(transaction.transactionId === null
             ? {}
             : { importOwnerUserId: userId, externalTransactionId: transaction.transactionId }),
@@ -430,14 +502,15 @@ export class DataService {
         {
           type: 'IMPORT_COMMIT',
           outcome: 'success',
-          context: audit?.context,
-          metadata: { format: audit?.format, rows: transactionEntities.length },
+          context: commit.context,
+          metadata: { format: commit.format, rows: transactionEntities.length },
         },
         manager,
       );
 
       return {
         ...counts,
+        importBatchId: batch.id,
         clientsImported,
         transactionsImported: transactionEntities.length,
         errors: 0,
@@ -457,6 +530,7 @@ export class DataService {
         Number(row.amount),
         row.itemsCount,
         row.paymentMethod,
+        row.transactionStatus ?? null,
       ]);
     const incoming = new Map<string, string>();
     const inconsistent = new Set<string>();
@@ -474,7 +548,8 @@ export class DataService {
         `SELECT txn.external_transaction_id AS "transactionId",
                 client.client_external_id AS "clientExternalId",
                 to_char(txn.transaction_date, 'YYYY-MM-DD') AS "transactionDate",
-                txn.amount, txn.items_count AS "itemsCount", txn.payment_method AS "paymentMethod"
+                txn.amount, txn.items_count AS "itemsCount", txn.payment_method AS "paymentMethod",
+                txn.transaction_status AS "transactionStatus"
            FROM transactions txn
            JOIN clients client ON client.id = txn.client_id
           WHERE txn.import_owner_user_id = $1 AND txn.external_transaction_id = ANY($2::varchar[])`,
@@ -499,6 +574,26 @@ export class DataService {
       return { ...row, status };
     });
     return { rows, counts };
+  }
+
+  async getImportHistory({ page, pageSize }: ImportHistoryQueryDto, userId: number) {
+    const [items, total] = await this.dataSource.getRepository(ImportBatch).findAndCount({
+      select: {
+        id: true,
+        createdAt: true,
+        format: true,
+        status: true,
+        rowsInFile: true,
+        transactionsImported: true,
+        duplicateRows: true,
+        conflictRows: true,
+      },
+      where: { ownerUserId: userId },
+      order: { createdAt: 'DESC', id: 'DESC' },
+      skip: (page - 1) * pageSize,
+      take: pageSize,
+    });
+    return { items, total, page, pageSize, totalPages: Math.ceil(total / pageSize) };
   }
 
   private firstValue(row: Record<string, unknown>, names: string[]) {

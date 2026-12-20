@@ -72,6 +72,8 @@ async function prepareDatabase() {
       'migrations/006_analysis_snapshots.sql',
       'migrations/007_audit_events.sql',
       'migrations/008_transaction_import_identity.sql',
+      'migrations/009_import_history_and_transaction_status.sql',
+      'migrations/010_rfm_transaction_rules.sql',
     ]) {
       await db.query(await readFile(path.join(databaseDir, file), 'utf8'));
       console.log(`PASS isolated DB: ${file}`);
@@ -577,6 +579,72 @@ async function main() {
     check(outcomes.reduce((total, result) => total + result.transactionsImported, 0) === 1 &&
       outcomes.reduce((total, result) => total + result.duplicateRows, 0) === 1,
     'simultaneous uploads store one transaction and skip one duplicate');
+
+    const policyFile = new FormData();
+    policyFile.append('file', new Blob([
+      'client_id,transaction_id,transaction_date,amount,transaction_status\n' +
+      'policy-client,policy-1,2026-09-01,100.00,sale\n' +
+      'policy-client,policy-2,2026-09-02,25.00,refund\n' +
+      'policy-client,policy-3,2026-09-03,40.00,cancelled\n' +
+      'refund-only,policy-4,2026-09-03,5.00,refund',
+    ]), 'policy.csv');
+    const importPolicyFile = () => request(baseUrl, '/api/data/import/csv', {
+      method: 'POST', cookie: cookie2, body: policyFile,
+    });
+    const firstPolicyImport = await importPolicyFile();
+    await expectStatus(firstPolicyImport, 201, 'CSV imports sales, refunds and cancelled purchases');
+    const policyBatch = await firstPolicyImport.json();
+    check(policyBatch.transactionsImported === 4 && Number.isInteger(policyBatch.importBatchId),
+      'identified transactions are stored under a confirmed import batch');
+    const secondPolicyImport = await importPolicyFile();
+    await expectStatus(secondPolicyImport, 201, 'identical status-aware import is accepted again');
+    check((await secondPolicyImport.json()).duplicateRows === 4, 'identical statuses and normalized amounts deduplicate');
+    const statusConflict = new FormData();
+    statusConflict.append('file', new Blob([
+      'client_id,transaction_id,transaction_date,amount,transaction_status\n' +
+      'policy-client,policy-1,2026-09-01,100.00,cancelled',
+    ]), 'policy-conflict.csv');
+    await expectStatus(await request(baseUrl, '/api/data/import/csv', {
+      method: 'POST', cookie: cookie2, body: statusConflict,
+    }), 409, 'changing status on an existing transaction ID is a conflict');
+    const invalidStatus = new FormData();
+    invalidStatus.append('file', new Blob([
+      'client_id,transaction_date,amount,transaction_status\npolicy-client,2026-09-01,100.00,unknown',
+    ]), 'policy-invalid.csv');
+    await expectStatus(await request(baseUrl, '/api/data/import/csv', {
+      method: 'POST', cookie: cookie2, body: invalidStatus,
+    }), 400, 'unknown transaction status is rejected');
+
+    const batchesResponse = await request(baseUrl, '/api/data/import/history?page=1&pageSize=10', { cookie: cookie2 });
+    await expectStatus(batchesResponse, 200, 'account can read its import history');
+    const batches = await batchesResponse.json();
+    const originalBatch = batches.items.find((batch) => batch.id === policyBatch.importBatchId);
+    check(originalBatch?.status === 'success' && originalBatch.transactionsImported === 4 &&
+      originalBatch.rowsInFile === 4 && Boolean(originalBatch.createdAt),
+    'import history preserves timestamp, outcome and original row counts');
+    check(batches.items.some((batch) => batch.status === 'success' && batch.duplicateRows === 4 &&
+      batch.transactionsImported === 0) &&
+      batches.items.some((batch) => batch.status === 'rejected' && batch.conflictRows === 1),
+    'import history distinguishes repeated files from rejected conflicts');
+
+    const policyRunResponse = await request(baseUrl, '/api/rfm/analyze', {
+      method: 'POST', cookie: cookie2, headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ startDate: '2026-09-01', endDate: '2026-09-03', quartilesCount: 5 }),
+    });
+    await expectStatus(policyRunResponse, 201, 'RFM analysis accepts the period with status-aware purchases');
+    const policyRun = await policyRunResponse.json();
+    const policyScore = policyRun.rfmScores[0];
+    check(policyRun.analysisConfig.transactionRulesVersion === 'transaction-status-v1' &&
+      policyRun.clientsAnalyzed === 1 && policyScore.recencyDays === 2 &&
+      policyScore.frequencyCount === 1 && Number(policyScore.monetaryValue) === 75,
+    'only a sale contributes to Recency and Frequency, the refund reduces Monetary, and the cancellation is excluded');
+    const policyDetailResponse = await request(baseUrl,
+      '/api/rfm/results/' + policyRun.analysisConfigId + '/clients/' + policyScore.clientId, { cookie: cookie2 });
+    const policyDetail = await policyDetailResponse.json();
+    check(policyDetailResponse.status === 200 && policyDetail.transactionsTotal === 2 &&
+      policyDetail.transactions.every((purchase) => purchase.importBatchId === policyBatch.importBatchId) &&
+      policyDetail.transactions.some((purchase) => purchase.transactionStatus === 'refund' && Number(purchase.amount) === -25),
+    'historical detail preserves the refund status and import batch provenance');
   } finally {
     await db.end();
   }

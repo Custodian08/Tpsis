@@ -1,21 +1,15 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
-import { Type } from 'class-transformer';
-import { IsInt, IsOptional, Matches, Max, Min } from 'class-validator';
+import { QueryInteger } from '../common/decorators/query-integer.decorator';
+import { IsOptional, Matches } from 'class-validator';
 import { DataSource, In } from 'typeorm';
 import { AnalysisConfig } from './entities/analysis-config.entity';
-import { getSegmentName } from './rfm-rules';
+import { getSegmentName, LEGACY_RFM_TRANSACTION_RULES_VERSION } from './rfm-rules';
 
 export class RfmComparisonQuery {
-  @Type(() => Number)
-  @IsInt()
-  @Min(1)
-  @Max(2147483647)
+  @QueryInteger('Исходный анализ', 1, 2147483647)
   fromId: number;
 
-  @Type(() => Number)
-  @IsInt()
-  @Min(1)
-  @Max(2147483647)
+  @QueryInteger('Целевой анализ', 1, 2147483647)
   toId: number;
 }
 
@@ -29,17 +23,11 @@ export class RfmComparisonClientsQuery extends RfmComparisonQuery {
   toPattern?: string;
 
   @IsOptional()
-  @Type(() => Number)
-  @IsInt()
-  @Min(1)
-  @Max(10000)
+  @QueryInteger('Страница', 1, 10000)
   page = 1;
 
   @IsOptional()
-  @Type(() => Number)
-  @IsInt()
-  @Min(1)
-  @Max(100)
+  @QueryInteger('Размер страницы', 1, 100)
   pageSize = 25;
 }
 
@@ -103,6 +91,7 @@ export class RfmComparisonService {
       from: this.summary(from),
       to: this.summary(to),
       quartilesDiffer: from.quartilesCount !== to.quartilesCount,
+      transactionRulesDiffer: from.transactionRulesVersion !== to.transactionRulesVersion,
       transitions: rows.map((row) => ({
         fromPattern: row.fromPattern,
         toPattern: row.toPattern,
@@ -169,7 +158,19 @@ export class RfmComparisonService {
     return { from, to };
   }
 
-  private summary({ id, configName, quartilesCount, snapshotStatus }: AnalysisConfig) {
-    return { id, configName, quartilesCount, snapshotStatus };
+  private summary({
+    id,
+    configName,
+    quartilesCount,
+    snapshotStatus,
+    transactionRulesVersion,
+  }: AnalysisConfig) {
+    return {
+      id,
+      configName,
+      quartilesCount,
+      snapshotStatus,
+      transactionRulesVersion: transactionRulesVersion ?? LEGACY_RFM_TRANSACTION_RULES_VERSION,
+    };
   }
 }

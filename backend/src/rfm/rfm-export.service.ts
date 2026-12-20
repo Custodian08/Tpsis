@@ -7,7 +7,7 @@ import { AnalysisConfig } from './entities/analysis-config.entity';
 import { RfmService } from './rfm.service';
 
 export class RfmExportQuery extends AnalysisClientFilterDto {
-  @IsIn(['csv', 'json'])
+  @IsIn(['csv', 'json'], { message: 'Выберите формат выгрузки CSV или JSON.' })
   format: 'csv' | 'json';
 }
 
@@ -85,6 +85,7 @@ export class RfmExportService {
       ['Дата отсчёта Recency', analysis.referenceDate || '—'],
       ['Количество квантилей', analysis.quartilesCount],
       ['Версия расчёта', analysis.scoringMethodVersion],
+      ['Правила учёта операций', analysis.transactionRulesVersion],
       ['Статус снимка', analysis.snapshotStatus],
       [
         'Время снимка',

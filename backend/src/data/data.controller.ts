@@ -15,6 +15,7 @@ import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { RequestThrottleGuard } from '../common/guards/request-throttle.guard';
 import { RateLimit } from '../common/decorators/rate-limit.decorator';
 import { DataQueryDto } from './dto/data-query.dto';
+import { ImportHistoryQueryDto } from './dto/import-history-query.dto';
 
 const MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024;
 
@@ -84,6 +85,11 @@ export class DataController {
   @Get('clients')
   getClients(@Query() query: DataQueryDto, @Request() request) {
     return this.dataService.getClients(query, request.user.userId);
+  }
+
+  @Get('import/history')
+  getImportHistory(@Query() query: ImportHistoryQueryDto, @Request() request) {
+    return this.dataService.getImportHistory(query, request.user.userId);
   }
 
   @Get('transactions')

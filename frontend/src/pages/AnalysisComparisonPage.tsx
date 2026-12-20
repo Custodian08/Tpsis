@@ -6,7 +6,7 @@ import api from '../services/api';
 import { AnalysisConfigSummary, AnalysisHistoryItem } from '../types';
 import { getApiErrorMessage } from '../utils/apiErrorMessage';
 
-type RunSummary = Pick<AnalysisConfigSummary, 'id' | 'configName' | 'quartilesCount' | 'snapshotStatus'>;
+type RunSummary = Pick<AnalysisConfigSummary, 'id' | 'configName' | 'quartilesCount' | 'snapshotStatus' | 'transactionRulesVersion'>;
 type ComparisonQuery = { fromId: number; toId: number };
 type Transition = {
   fromPattern: string | null;
@@ -15,7 +15,7 @@ type Transition = {
   toName: string | null;
   count: number;
 };
-type Comparison = { from: RunSummary; to: RunSummary; quartilesDiffer: boolean; transitions: Transition[] };
+type Comparison = { from: RunSummary; to: RunSummary; quartilesDiffer: boolean; transactionRulesDiffer: boolean; transitions: Transition[] };
 type ClientPage = {
   items: Array<{ clientId: number; clientExternalId: string | null; fullName: string | null }>;
   total: number;
@@ -125,6 +125,9 @@ export default function AnalysisComparisonPage() {
           {result.quartilesDiffer && (
             <Alert severity="warning">Число квантилей различается ({result.from.quartilesCount} и {result.to.quartilesCount}). Одинаковые коды могут соответствовать разным порогам. Сегменты между запусками напрямую не сопоставимы.</Alert>
           )}
+          {result.transactionRulesDiffer && (
+            <Alert severity="warning">Правила учёта транзакций различаются ({result.from.transactionRulesVersion} и {result.to.transactionRulesVersion}). Переходы могут быть связаны с изменением правил расчёта.</Alert>
+          )}
           {(result.from.snapshotStatus === 'legacy' || result.to.snapshotStatus === 'legacy') && (
             <Alert severity="info">В старых запусках профили клиентов не сохранены. Для клиентов, чей профиль недоступен, указан внутренний ID.</Alert>
           )}
@@ -137,7 +140,7 @@ export default function AnalysisComparisonPage() {
                   <TableCell>Тип перехода</TableCell><TableCell align="right">Клиенты</TableCell><TableCell align="right">Список</TableCell>
                 </TableRow></TableHead>
                 <TableBody>{result.transitions.slice(transitionPage * PAGE_SIZE, (transitionPage + 1) * PAGE_SIZE).map(item => {
-                  const type = transitionType(item, !result.quartilesDiffer);
+                  const type = transitionType(item, !result.quartilesDiffer && !result.transactionRulesDiffer);
                   return (
                     <TableRow hover key={`${item.fromPattern ?? ''}-${item.toPattern ?? ''}`} selected={transition === item}>
                       <TableCell>{segmentLabel(item.fromPattern, item.fromName)}</TableCell>

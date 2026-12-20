@@ -17,6 +17,7 @@ export function auditRoute(request: AuditRequest) {
     'DELETE /users/admin/accounts/:id': 'ACCOUNT_DELETE',
     'POST /data/import/:format/preview': 'IMPORT_PREVIEW',
     'POST /data/import/:format': 'IMPORT_COMMIT',
+    'GET /data/import/history': 'DATA_STATS_READ',
     'GET /data/clients': 'CLIENT_LIST_READ',
     'GET /data/transactions': 'TRANSACTION_LIST_READ',
     'GET /data/stats': 'DATA_STATS_READ',

@@ -18,8 +18,10 @@ import {
   getInclusivePeriodDays,
   getScoreLevel,
   getSegmentName,
+  LEGACY_RFM_TRANSACTION_RULES_VERSION,
   parseUtcCalendarDate,
   RFM_SCORING_METHOD_VERSION,
+  RFM_TRANSACTION_RULES_VERSION,
 } from './rfm-rules';
 
 interface AnalyzeDto {
@@ -64,7 +66,7 @@ export class RfmService {
     const end = this.parseDateOnly(endDate, 'Дата окончания');
     const analysisPeriod = getInclusivePeriodDays(start, end);
     if (analysisPeriod === null) {
-      throw new BadRequestException('Дата начала должна быть меньше даты окончания');
+      throw new BadRequestException('Дата начала не может быть позже даты окончания.');
     }
 
     const fallback = unavailableInterpretation();
@@ -100,6 +102,15 @@ export class RfmService {
 
         // Calculate RFM metrics for each client
         const clientMetrics = calculateClientMetrics(transactions, end);
+        if (clientMetrics.length === 0) {
+          throw new BadRequestException('Нет покупок для расчёта RFM за указанный период.');
+        }
+        const analyzedClients = new Set(clientMetrics.map((metric) => metric.clientId));
+        const analyzedTransactions = transactions.filter(
+          (transaction) =>
+            transaction.transactionStatus !== 'cancelled' &&
+            analyzedClients.has(transaction.clientId),
+        );
 
         // Rank tied values as one group so duplicate metric values do not get
         // split across different RFM scores or collapse into an extreme score.
@@ -142,6 +153,7 @@ export class RfmService {
           referenceDate: endDate,
           quartilesCount,
           scoringMethodVersion: RFM_SCORING_METHOD_VERSION,
+          transactionRulesVersion: RFM_TRANSACTION_RULES_VERSION,
           aiInterpretation: fallback,
         });
         const config = await configRepository.save(analysisConfig);
@@ -188,7 +200,7 @@ export class RfmService {
         await this.saveSnapshots(
           manager,
           savedScores,
-          transactions,
+          analyzedTransactions,
           end,
           quartilesCount,
           segmentsByPattern,
@@ -345,6 +357,8 @@ export class RfmService {
         amount: transaction.amount,
         itemsCount: transaction.itemsCount,
         paymentMethod: transaction.paymentMethod,
+        transactionStatus: transaction.transactionStatus ?? null,
+        importBatchId: transaction.importBatchId ?? null,
       };
     });
 
@@ -611,6 +625,8 @@ export class RfmService {
         amount: Number(transaction.amount),
         itemsCount: transaction.itemsCount,
         paymentMethod: transaction.paymentMethod,
+        transactionStatus: transaction.transactionStatus ?? null,
+        importBatchId: transaction.importBatchId ?? null,
       })),
       transactionsTotal,
       transactionsTruncated: transactionsTotal !== null && transactionsTotal > transactions.length,
@@ -807,6 +823,8 @@ export class RfmService {
       analysisPeriod: config.analysisPeriod,
       quartilesCount: config.quartilesCount,
       scoringMethodVersion: config.scoringMethodVersion,
+      transactionRulesVersion:
+        config.transactionRulesVersion ?? LEGACY_RFM_TRANSACTION_RULES_VERSION,
       snapshotStatus: config.snapshotStatus ?? 'legacy',
       snapshotCapturedAt: config.snapshotCapturedAt ?? null,
     };

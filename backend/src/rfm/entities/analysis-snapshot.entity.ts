@@ -1,4 +1,5 @@
 import { Column, Entity, PrimaryColumn } from 'typeorm';
+import { RfmTransactionStatus } from '../rfm-rules';
 
 @Entity('analysis_client_snapshots')
 export class AnalysisClientSnapshot {
@@ -58,4 +59,10 @@ export class AnalysisTransactionSnapshot {
 
   @Column({ name: 'payment_method', type: 'varchar', nullable: true })
   paymentMethod: string | null;
+
+  @Column({ name: 'transaction_status', type: 'varchar', nullable: true })
+  transactionStatus: RfmTransactionStatus | null;
+
+  @Column({ name: 'import_batch_id', type: 'integer', nullable: true })
+  importBatchId: number | null;
 }

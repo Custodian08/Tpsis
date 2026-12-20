@@ -1,15 +1,24 @@
-import { FormEvent, useState } from 'react';
+import { FormEvent, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Alert, Box, Button, Chip, CircularProgress, Divider, Grid, Paper, Slider, Stack, TextField, Typography } from '@mui/material';
 import ArrowForwardIcon from '@mui/icons-material/ArrowForward';
 import { rfmService } from '../services/rfm.service';
+import { calendarDateLimits, isCalendarDate } from '../utils/calendarDate';
+import { transactionRulesDescription } from '../utils/transactionRules';
 import { getApiErrorMessage } from '../utils/apiErrorMessage';
 
 const metrics = [
-  { code: 'R', name: 'Recency', description: 'Дни с последней покупки относительно конца периода.' },
+  { code: 'R', name: 'Recency', description: 'Дни с последней учтённой покупки до конца периода.' },
   { code: 'F', name: 'Frequency', description: 'Число покупок за выбранный период.' },
-  { code: 'M', name: 'Monetary', description: 'Общая сумма покупок за выбранный период.' },
+  { code: 'M', name: 'Monetary', description: 'Сумма продаж за вычетом возвратов за выбранный период.' },
 ];
+
+function validateDate(value: string, input: HTMLInputElement | null, requiredMessage: string) {
+  const formatMessage = 'Укажите существующую дату с четырёхзначным годом.';
+  if (input?.validity.badInput) return formatMessage;
+  if (!value) return requiredMessage;
+  return isCalendarDate(value) ? '' : formatMessage;
+}
 
 export default function RfmAnalysisPage() {
   const navigate = useNavigate();
@@ -19,26 +28,35 @@ export default function RfmAnalysisPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
+  const [dateErrors, setDateErrors] = useState({ start: '', end: '' });
+  const startInput = useRef<HTMLInputElement>(null);
+  const endInput = useRef<HTMLInputElement>(null);
+  const submitting = useRef(false);
+
   const handleAnalyze = async (event?: FormEvent) => {
     event?.preventDefault();
-    if (loading) return;
-    if (!startDate || !endDate) {
-      setError('Выберите период анализа.');
-      return;
+    if (submitting.current) return;
+    const startError = validateDate(startDate, startInput.current, 'Укажите дату начала.');
+    let endError = validateDate(endDate, endInput.current, 'Укажите дату окончания.');
+    if (!startError && !endError && startDate > endDate) {
+      endError = 'Дата окончания не может быть раньше даты начала.';
     }
-    if (startDate > endDate) {
-      setError('Дата начала не может быть позже даты окончания.');
+    setDateErrors({ start: startError, end: endError });
+    setError('');
+    if (startError || endError) {
+      (startError ? startInput : endInput).current?.focus();
       return;
     }
 
+    submitting.current = true;
     setLoading(true);
-    setError('');
     try {
       const result = await rfmService.analyze({ startDate, endDate, quartilesCount });
       navigate('/analyses/' + result.analysisConfigId);
     } catch (reason) {
       setError(getApiErrorMessage(reason, 'Не удалось выполнить анализ.'));
     } finally {
+      submitting.current = false;
       setLoading(false);
     }
   };
@@ -49,6 +67,7 @@ export default function RfmAnalysisPage() {
     start.setMonth(start.getMonth() - 6);
     setEndDate(end.toISOString().split('T')[0]);
     setStartDate(start.toISOString().split('T')[0]);
+    setDateErrors({ start: '', end: '' });
     setError('');
   };
 
@@ -59,7 +78,7 @@ export default function RfmAnalysisPage() {
         <Typography color="text.secondary">Выберите период покупок и число групп для каждой оценки.</Typography>
       </Box>
       <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', lg: 'minmax(0, 2fr) minmax(0, 1fr)' }, gap: 2.5, alignItems: 'start' }}>
-        <Paper component="form" variant="outlined" onSubmit={handleAnalyze} sx={{ overflow: 'hidden' }}>
+        <Paper component="form" noValidate variant="outlined" onSubmit={handleAnalyze} sx={{ overflow: 'hidden' }}>
           <Stack spacing={3} sx={{ p: { xs: 2, sm: 3 } }}>
             <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} alignItems={{ xs: 'flex-start', sm: 'center' }} justifyContent="space-between">
               <Typography variant="h6" component="h2">Период покупок</Typography>
@@ -67,10 +86,26 @@ export default function RfmAnalysisPage() {
             </Stack>
             <Grid container spacing={2}>
               <Grid item xs={12} sm={6}>
-                <TextField fullWidth label="Дата начала" type="date" value={startDate} onChange={(event) => setStartDate(event.target.value)} InputLabelProps={{ shrink: true }} disabled={loading} />
+                <TextField id="rfm-start-date" fullWidth required label="Дата начала" type="date"
+                  inputRef={startInput} inputProps={calendarDateLimits} value={startDate}
+                  error={Boolean(dateErrors.start)} helperText={dateErrors.start || undefined} FormHelperTextProps={{ role: 'alert' }}
+                  onChange={event => {
+                    setStartDate(event.target.value);
+                    setDateErrors({ start: '', end: '' });
+                    setError('');
+                  }}
+                  InputLabelProps={{ shrink: true }} disabled={loading} />
               </Grid>
               <Grid item xs={12} sm={6}>
-                <TextField fullWidth label="Дата окончания" type="date" value={endDate} onChange={(event) => setEndDate(event.target.value)} InputLabelProps={{ shrink: true }} disabled={loading} />
+                <TextField id="rfm-end-date" fullWidth required label="Дата окончания" type="date"
+                  inputRef={endInput} inputProps={calendarDateLimits} value={endDate}
+                  error={Boolean(dateErrors.end)} helperText={dateErrors.end || undefined} FormHelperTextProps={{ role: 'alert' }}
+                  onChange={event => {
+                    setEndDate(event.target.value);
+                    setDateErrors(current => ({ ...current, end: '' }));
+                    setError('');
+                  }}
+                  InputLabelProps={{ shrink: true }} disabled={loading} />
               </Grid>
             </Grid>
             <Divider />
@@ -93,6 +128,7 @@ export default function RfmAnalysisPage() {
         </Paper>
         <Paper variant="outlined" sx={{ p: { xs: 2, sm: 3 } }}>
           <Typography variant="h6" component="h2" sx={{ mb: 2 }}>Что учитывает RFM</Typography>
+          <Alert severity="info" sx={{ mb: 2 }}>{transactionRulesDescription} Для строк без статуса сохраняются прежние правила учёта.</Alert>
           <Stack spacing={2} divider={<Divider flexItem />}>
             {metrics.map((metric) => (
               <Stack key={metric.code} direction="row" spacing={1.5} alignItems="flex-start">

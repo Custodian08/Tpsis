@@ -9,6 +9,7 @@ const LoginPage = lazy(() => import('./pages/LoginPage'));
 const RegisterPage = lazy(() => import('./pages/RegisterPage'));
 const DashboardPage = lazy(() => import('./pages/DashboardPage'));
 const ImportPage = lazy(() => import('./pages/ImportPage'));
+const ImportHistoryPage = lazy(() => import('./pages/ImportHistoryPage'));
 const RfmAnalysisPage = lazy(() => import('./pages/RfmAnalysisPage'));
 const VisualizationPage = lazy(() => import('./pages/VisualizationPage'));
 const SegmentsPage = lazy(() => import('./pages/SegmentsPage'));
@@ -144,6 +145,7 @@ function App() {
               <Route index element={<Navigate to="/dashboard" />} />
               <Route path="dashboard" element={<DashboardPage />} />
               <Route path="import" element={<ImportPage />} />
+              <Route path="import/history" element={<ImportHistoryPage />} />
               <Route path="rfm-analysis" element={<RfmAnalysisPage />} />
               <Route path="analysis-history" element={<AnalysisHistoryPage />} />
               <Route path="analysis-history/compare" element={<AnalysisComparisonPage />} />

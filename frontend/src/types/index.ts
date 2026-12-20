@@ -31,7 +31,11 @@ export interface Client {
   updatedAt: string;
 }
 
+export type TransactionStatus = 'sale' | 'refund' | 'cancelled';
+
 export interface Transaction {
+  transactionStatus?: TransactionStatus | null;
+  importBatchId?: number | null;
   id: number;
   clientId: number;
   transactionDate: string;
@@ -68,6 +72,7 @@ export interface ImportPreview {
   sampleRows: Array<{
     transactionId: string | null;
     status: 'new' | 'duplicate' | 'conflict';
+    transactionStatus: TransactionStatus | null;
     clientExternalId: string;
     fullName: string;
     transactionDate: string;
@@ -123,6 +128,7 @@ export interface AnalysisConfigSummary {
   analysisPeriod: number;
   quartilesCount: number;
   scoringMethodVersion: string;
+  transactionRulesVersion: 'transaction-status-v1' | 'legacy-signed-v1';
   snapshotStatus: 'legacy' | 'complete';
   snapshotCapturedAt: string | null;
 }
@@ -203,7 +209,7 @@ export interface AnalysisClientDetail {
     rfmPattern: string;
     segmentName: string;
   };
-  transactions: Array<Pick<Transaction, 'id' | 'transactionDate' | 'amount' | 'itemsCount' | 'paymentMethod'>>;
+  transactions: Array<Pick<Transaction, 'id' | 'transactionDate' | 'amount' | 'itemsCount' | 'paymentMethod' | 'transactionStatus' | 'importBatchId'>>;
   clientSource: 'snapshot' | 'unavailable' | 'current_period';
   transactionSource: 'snapshot' | 'unavailable' | 'current_period';
   transactionsTotal: number | null;

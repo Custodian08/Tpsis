@@ -53,7 +53,7 @@ export default function DashboardPage() {
   const metrics = [
     { label: 'Клиенты', value: stats && number.format(stats.totalClients), icon: GroupsOutlined },
     { label: 'Покупки', value: stats && number.format(stats.totalTransactions), icon: ReceiptLongOutlined },
-    { label: 'Monetary', value: stats && currency.format(stats.totalRevenue), icon: WalletOutlined },
+    { label: 'Сумма импортированных операций', value: stats && currency.format(stats.totalRevenue), icon: WalletOutlined },
   ];
   const segmentTotal = segments.reduce((total, item) => total + Number(item.clientCount), 0);
   const largestSegments = [...segments].sort((a, b) => Number(b.clientCount) - Number(a.clientCount)).slice(0, 5);

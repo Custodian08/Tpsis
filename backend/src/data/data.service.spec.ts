@@ -4,10 +4,12 @@ import { DataSource } from 'typeorm';
 import * as XLSX from 'xlsx';
 import { DataService } from './data.service';
 import { Client } from './entities/client.entity';
+import { ImportBatch } from './entities/import-batch.entity';
 
 describe('DataService imports', () => {
   let service: DataService;
-  let dataSource: { transaction: jest.Mock };
+  let dataSource: { transaction: jest.Mock; getRepository: jest.Mock };
+  let batches: { save: jest.Mock; insert: jest.Mock };
   let clients: { find: jest.Mock; createQueryBuilder: jest.Mock };
   let insert: {
     insert: jest.Mock;
@@ -57,14 +59,57 @@ describe('DataService imports', () => {
       create: jest.fn((value) => value),
       save: jest.fn(async (values) => values),
     };
+    batches = {
+      save: jest.fn(async (value) => ({ ...value, id: 1 })),
+      insert: jest.fn(),
+    };
     dataSource = {
+      getRepository: jest.fn(() => batches),
       transaction: jest.fn(async (callback) =>
         callback({
-          getRepository: (entity: unknown) => (entity === Client ? clients : transactions),
+          getRepository: (entity: unknown) =>
+            entity === ImportBatch ? batches : entity === Client ? clients : transactions,
         }),
       ),
     };
     service = new DataService(dataSource as unknown as DataSource);
+  });
+
+  it('records import provenance and normalizes a typed refund', async () => {
+    const buffer = Buffer.from(
+      'client_id,transaction_date,amount,transaction_status\nc1,2026-03-01,10, Refund ',
+    );
+    const file = {
+      originalname: 'transactions.csv',
+      size: buffer.length,
+      buffer,
+    } as Express.Multer.File;
+    await expect(service.importFromCSV(file, 42)).resolves.toMatchObject({
+      importBatchId: 1,
+      transactionsImported: 1,
+    });
+    expect(batches.save).toHaveBeenCalledWith(
+      expect.objectContaining({ ownerUserId: 42, status: 'success', rowsInFile: 1 }),
+    );
+    expect(transactions.create).toHaveBeenCalledWith(
+      expect.objectContaining({ importBatchId: 1, transactionStatus: 'refund', amount: -10 }),
+    );
+  });
+
+  it('rejects a negative explicit sale and records no imported transactions', async () => {
+    const buffer = Buffer.from(
+      'client_id,transaction_date,amount,transaction_status\nc1,2026-03-01,-10,sale',
+    );
+    const file = {
+      originalname: 'transactions.csv',
+      size: buffer.length,
+      buffer,
+    } as Express.Multer.File;
+    await expect(service.importFromCSV(file, 42)).rejects.toBeInstanceOf(BadRequestException);
+    expect(batches.insert).toHaveBeenCalledWith(
+      expect.objectContaining({ ownerUserId: 42, status: 'rejected', transactionsImported: 0 }),
+    );
+    expect(dataSource.transaction).not.toHaveBeenCalled();
   });
 
   it('imports CSV and creates one client for repeated external IDs', async () => {
@@ -85,6 +130,7 @@ describe('DataService imports', () => {
     );
 
     expect(result).toEqual({
+      importBatchId: 1,
       clientsImported: 1,
       transactionsImported: 2,
       errors: 0,
@@ -180,6 +226,7 @@ describe('DataService imports', () => {
     );
 
     expect(result).toEqual({
+      importBatchId: 1,
       clientsImported: 1,
       transactionsImported: 1,
       errors: 0,
@@ -379,6 +426,7 @@ describe('DataService imports', () => {
     );
     const result = await service.importFromCSV(file, 42);
     expect(result).toEqual({
+      importBatchId: 1,
       clientsImported: 1,
       transactionsImported: 3,
       errors: 0,
@@ -404,6 +452,7 @@ describe('DataService imports', () => {
     );
     const result = await service.importFromCSV(file, 42);
     expect(result).toEqual({
+      importBatchId: 1,
       clientsImported: 0,
       transactionsImported: 1,
       errors: 0,
@@ -426,6 +475,7 @@ describe('DataService imports', () => {
     );
     const result = await service.importFromCSV(file, 42);
     expect(result).toEqual({
+      importBatchId: 1,
       clientsImported: 501,
       transactionsImported: 501,
       errors: 0,

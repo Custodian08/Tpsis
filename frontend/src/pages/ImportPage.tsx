@@ -1,3 +1,4 @@
+import { Link } from 'react-router-dom';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Box,
@@ -23,6 +24,7 @@ import {
 import { Upload as UploadIcon } from '@mui/icons-material';
 import { dataService } from '../services/data.service';
 import { ImportPreview, ImportResult } from '../types';
+import { transactionStatusLabels } from '../utils/transactionRules';
 import { getApiErrorMessage } from '../utils/apiErrorMessage';
 
 const rowStatusLabels = {
@@ -187,7 +189,10 @@ export default function ImportPage() {
 
   return (
     <Box>
-      <Typography variant="h4" component="h1" gutterBottom>Импорт данных</Typography>
+      <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} alignItems={{ sm: 'center' }} justifyContent="space-between">
+        <Typography variant="h4" component="h1">Импорт данных</Typography>
+        <Button component={Link} to="/import/history" variant="outlined">История импорта</Button>
+      </Stack>
       <Paper variant="outlined" sx={{ mt: 2, p: { xs: 2, sm: 3 } }}>
         <Stepper activeStep={step} alternativeLabel sx={{ mb: 3 }}>
           {['Файл', 'Предпросмотр', 'Подтверждение'].map(label => (
@@ -256,9 +261,9 @@ export default function ImportPage() {
               <ToggleButton value="conflict">Конфликты · {preview.conflictRows}</ToggleButton>
             </ToggleButtonGroup>
             <TableContainer component={Paper} variant="outlined">
-              <Table size="small" aria-label="Пример данных перед импортом" sx={{ minWidth: 660 }}>
+              <Table size="small" aria-label="Пример данных перед импортом" sx={{ minWidth: 760 }}>
                 <TableHead><TableRow>
-                  <TableCell>ID транзакции</TableCell><TableCell>Статус</TableCell><TableCell>ID клиента</TableCell>
+                  <TableCell>ID транзакции</TableCell><TableCell>Статус строки</TableCell><TableCell>Операция</TableCell><TableCell>ID клиента</TableCell>
                   <TableCell>Имя</TableCell><TableCell>Дата</TableCell>
                   <TableCell align="right">Сумма, BYN</TableCell><TableCell align="right">Товары</TableCell>
                 </TableRow></TableHead>
@@ -268,6 +273,7 @@ export default function ImportPage() {
                       <TableCell>{row.transactionId ?? '—'}</TableCell>
                       <TableCell><Chip size="small" variant="outlined" label={rowStatusLabels[row.status]}
                         color={row.status === 'conflict' ? 'error' : row.status === 'new' ? 'success' : 'default'} /></TableCell>
+                      <TableCell>{row.transactionStatus ? transactionStatusLabels[row.transactionStatus] : 'Не указан'}</TableCell>
                       <TableCell>{row.clientExternalId}</TableCell>
                       <TableCell>{row.fullName || '—'}</TableCell>
                       <TableCell>{row.transactionDate}</TableCell>
@@ -275,7 +281,7 @@ export default function ImportPage() {
                       <TableCell align="right">{row.itemsCount}</TableCell>
                     </TableRow>
                   ))}
-                  {!displayRows.length && <TableRow><TableCell colSpan={7}>В образце нет строк с таким статусом.</TableCell></TableRow>}
+                  {!displayRows.length && <TableRow><TableCell colSpan={8}>В образце нет строк с таким статусом.</TableCell></TableRow>}
                 </TableBody>
               </Table>
             </TableContainer>
@@ -347,6 +353,11 @@ export default function ImportPage() {
               <TableRow>
                 <TableCell>transaction_id</TableCell>
                 <TableCell>Идентификатор транзакции для повторного импорта. Строки без него импортируются при каждой загрузке файла.</TableCell>
+                <TableCell>Нет</TableCell>
+              </TableRow>
+              <TableRow>
+                <TableCell>transaction_status</TableCell>
+                <TableCell>Тип операции: <code>sale</code> (продажа), <code>refund</code> (возврат), <code>cancelled</code> (отмена). Для продаж сумма неотрицательная. Сумма возврата записывается со знаком минус. Без статуса действуют прежние правила учёта.</TableCell>
                 <TableCell>Нет</TableCell>
               </TableRow>
               <TableRow>

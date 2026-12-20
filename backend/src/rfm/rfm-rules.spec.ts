@@ -102,3 +102,24 @@ describe('RFM calculation rules', () => {
     expect(RFM_SCORING_METHOD_VERSION).toBe('midpoint-rank-v1');
   });
 });
+it('uses refunds only for Monetary and omits cancelled and refund-only clients', () => {
+  const metrics = calculateClientMetrics(
+    [
+      { clientId: 1, transactionDate: '2025-01-02', amount: '100.00', transactionStatus: 'sale' },
+      { clientId: 1, transactionDate: '2025-01-04', amount: '-20.25', transactionStatus: 'refund' },
+      {
+        clientId: 1,
+        transactionDate: '2025-01-05',
+        amount: '50.00',
+        transactionStatus: 'cancelled',
+      },
+      { clientId: 2, transactionDate: '2025-01-05', amount: '-50.00', transactionStatus: 'refund' },
+      { clientId: 3, transactionDate: '2025-01-03', amount: '-5.00' },
+    ],
+    new Date('2025-01-05T00:00:00Z'),
+  );
+  expect(metrics).toEqual([
+    { clientId: 1, recency: 3, frequency: 1, monetary: 79.75 },
+    { clientId: 3, recency: 2, frequency: 1, monetary: -5 },
+  ]);
+});
